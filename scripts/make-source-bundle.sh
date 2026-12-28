@@ -29,12 +29,11 @@ echo "== version: $VERSION"
 
 # Source archive without .git and without target/ (small, fast to copy).
 echo "== creating source archive (no .git, no target/)"
-tar --exclude='./.git' --exclude='./target' --exclude='./dist' \
-    -czf "$ARCHIVE" .
+git archive --format=tar.gz --prefix="koga-source-$SHORT/" -o "$ARCHIVE" "$COMMIT"
 
 # Git bundle with full history (clone-able on the Mac).
 echo "== creating git bundle (full history)"
-git bundle create "$BUNDLE" --all
+git bundle create "$BUNDLE" HEAD --branches --tags
 
 # Checksums.
 echo "== writing checksums"
@@ -57,7 +56,7 @@ On this machine:
 
 On the Mac:
   tar xzf koga-source-$SHORT.tar.gz
-  cd koga-source-$SHORT 2>/dev/null || cd .
+  cd koga-source-$SHORT
   xcode-select --install        # once, if needed
   scripts/run-macos.sh          # build + launch
 

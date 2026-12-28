@@ -637,3 +637,19 @@ fn repeat_and_keyboard_negotiation_survive_chunk_boundaries() {
     p.feed(b"\x1b[>4;0m", &mut term);
     assert_eq!(p.modify_other_keys, 0);
 }
+
+#[test]
+fn canonical_backspace_echo_erases_input() {
+    let mut t = koga_core::Terminal::new(8, 2, 0);
+    let mut p = koga_protocol::Processor::new();
+    for byte in b"abc\x08 \x08\x08 \x08\x08 \x08" {
+        p.feed(&[*byte], &mut t);
+    }
+    assert_eq!(t.cursor().point.col, 0);
+    assert!(t
+        .grid()
+        .screen_line(koga_core::Line(0))
+        .text()
+        .trim()
+        .is_empty());
+}

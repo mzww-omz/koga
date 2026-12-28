@@ -404,3 +404,15 @@ fn tab_bar_hidden_when_none() {
     });
     assert!(!has_bar, "unexpected tab bar rect without tab_bar state");
 }
+
+#[test]
+fn concealed_cells_do_not_emit_glyphs() {
+    let Some(mut fs) = test_fs() else { return };
+    let mut t = Terminal::new(8, 2, 0);
+    t.sgr(&[8]);
+    type_str(&mut t, "secret");
+    t.sgr(&[28]);
+    t.print('X');
+    let scene = build_scene(&t, &mut fs, &RenderConfig::default(), &view());
+    assert_eq!(scene.glyph_count(), 1);
+}

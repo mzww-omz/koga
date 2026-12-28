@@ -35,7 +35,7 @@ use glutin::surface::{SurfaceAttributesBuilder, WindowSurface};
 use raw_window_handle::HasRawWindowHandle;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{Event, Ime, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ControlFlow, EventLoopBuilder};
+use winit::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey};
 use winit::window::WindowBuilder;
 
@@ -56,10 +56,11 @@ mod macos;
 
 /// User events delivered through the event loop proxy.
 enum UserEvent {
-    /// PTY output chunk from the reader thread.
-    PtyChunk(Vec<u8>),
-    /// Child process exited.
-    ChildExited,
+    /// PTY output chunk from a tab's reader thread. Empty bytes are a
+    /// pure wakeup (drain the tab's channel).
+    PtyChunk(u64, Vec<u8>),
+    /// A tab's child process exited.
+    ChildExited(u64),
     /// Cursor blink tick.
     Blink,
 }
@@ -150,29 +151,54 @@ impl Backend {
     }
 }
 
+/// One tab: an independent PTY, terminal state, and view state.
+/// Hidden tabs keep running (their reader threads keep feeding the
+/// terminal) but are never rendered.
+struct Tab {
+    id: u64,
+    title: String,
+    term: Terminal,
+    processor: Processor,
+    pty: PtySession,
+    pty_writer: Box<dyn std::io::Write + Send>,
+    pty_rx: Receiver<Vec<u8>>,
+    selection: Option<Selection>,
+    selecting: bool,
+    last_click: Option<(Instant, Point)>,
+    scroll_offset: usize,
+    ime: ImeComposition,
+    dirty: bool,
+    modify_other_keys: u8,
+    kitty_flags: u16,
+}
+
+impl Tab {
+    fn write_input(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        let _ = self.pty_writer.write_all(bytes);
+        let _ = self.pty_writer.flush();
+    }
+}
+
 struct App {
     window: winit::window::Window,
     backend: Backend,
     fs: FontSystem,
     render_cfg: RenderConfig,
     config: Config,
-    term: Terminal,
-    processor: Processor,
-    pty: PtySession,
-    pty_writer: Box<dyn std::io::Write + Send>,
-    pty_rx: Receiver<Vec<u8>>,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_tab_id: u64,
+    proxy: EventLoopProxy<UserEvent>,
+    /// cwd inherited by newly created tabs (the app's initial cwd;
+    /// per-tab cwd tracking via OSC 7 is future work).
+    spawn_cwd: Option<PathBuf>,
+    /// Set when the last tab is closed; the event loop exits.
+    quit: bool,
     modifiers: ModifiersState,
-    selection: Option<Selection>,
-    selecting: bool,
-    last_click: Option<(Instant, Point)>,
-    scroll_offset: usize,
-    ime: ImeComposition,
     ime_enabled: bool,
     focused: bool,
     start_time: Instant,
-    dirty: bool,
-    modify_other_keys: u8,
-    kitty_flags: u16,
     clipboard: Option<arboard::Clipboard>,
     smoke_deadline: Option<Instant>,
     screenshot_path: Option<PathBuf>,
@@ -307,63 +333,22 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     let cols = ((size.width as f32 - pad_x * 2.0) / metrics.cell_width).max(2.0) as usize;
     let rows = ((size.height as f32 - pad_y * 2.0) / metrics.cell_height).max(1.0) as usize;
 
-    let mut term = Terminal::new(cols, rows, cfg.scrolling.history);
-    term.set_reflow_on_resize(cfg.scrolling.reflow_on_resize);
-    cfg.apply_colors(&mut term);
-
     let render_cfg = make_render_config(cfg, scale_factor);
 
-    let spawn = SpawnOptions {
-        command: options.command.clone().or_else(|| {
-            if cfg.shell.program.is_empty() {
-                None
-            } else {
-                let mut argv = vec![cfg.shell.program.clone()];
-                argv.extend(cfg.shell.args.iter().cloned());
-                Some(argv)
-            }
-        }),
-        cwd: options.cwd.clone(),
-        cols: cols as u16,
-        rows: rows as u16,
-        env: cfg
-            .terminal
-            .env
-            .iter()
-            .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
-            .collect(),
-        term: cfg.terminal.term.clone(),
-    };
-    let mut pty = PtySession::spawn(&spawn).map_err(|e| e.to_string())?;
-    let mut reader = pty.take_reader();
-    let pty_writer = pty.take_writer();
+    // First tab: uses the CLI-provided command/cwd when present.
+    let first_tab = spawn_tab(
+        cfg,
+        1,
+        cols,
+        rows,
+        options.command.clone(),
+        options.cwd.clone(),
+        proxy.clone(),
+    )?;
+    let first_tab_id = first_tab.id;
 
-    // Reader thread → channel → proxy wakeups.
-    let (tx, pty_rx) = channel::<Vec<u8>>();
-    let proxy_reader = proxy.clone();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16 * 1024];
-        loop {
-            match std::io::Read::read(&mut reader, &mut buf) {
-                Ok(0) => {
-                    let _ = proxy_reader.send_event(UserEvent::ChildExited);
-                    break;
-                }
-                Ok(n) => {
-                    if tx.send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                    let _ = proxy_reader.send_event(UserEvent::PtyChunk(Vec::new()));
-                }
-                Err(_) => {
-                    let _ = proxy_reader.send_event(UserEvent::ChildExited);
-                    break;
-                }
-            }
-        }
-    });
-
-    // Smoke-test script: type it into the shell after a short delay.
+    // Smoke-test script: type it into the first tab's shell after a
+    // short delay.
     if let Some(script) = &options.smoke_script {
         let script = script.clone();
         let proxy_smoke = proxy.clone();
@@ -372,7 +357,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
             // Append Enter so the shell actually executes the command.
             let mut bytes = script.into_bytes();
             bytes.push(b'\r');
-            let _ = proxy_smoke.send_event(UserEvent::PtyChunk(bytes));
+            let _ = proxy_smoke.send_event(UserEvent::PtyChunk(first_tab_id, bytes));
         });
     }
 
@@ -388,23 +373,16 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         fs,
         render_cfg,
         config: cfg.clone(),
-        term,
-        processor: Processor::new(),
-        pty,
-        pty_writer,
-        pty_rx,
+        tabs: vec![first_tab],
+        active: 0,
+        next_tab_id: 2,
+        proxy: proxy.clone(),
+        spawn_cwd: options.cwd.clone(),
+        quit: false,
         modifiers: ModifiersState::empty(),
-        selection: None,
-        selecting: false,
-        last_click: None,
-        scroll_offset: 0,
-        ime: ImeComposition::default(),
         ime_enabled: false,
         focused: true,
         start_time: Instant::now(),
-        dirty: true,
-        modify_other_keys: 0,
-        kitty_flags: 0,
         clipboard: arboard::Clipboard::new().ok(),
         smoke_deadline,
         screenshot_path: options.screenshot_path.clone(),
@@ -428,29 +406,33 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         .run(move |event, elwt| {
             elwt.set_control_flow(ControlFlow::Wait);
             match event {
-                Event::UserEvent(UserEvent::PtyChunk(script_bytes)) => {
-                    // Drain the PTY channel.
-                    loop {
-                        match app.pty_rx.try_recv() {
-                            Ok(chunk) => app.feed_pty(&chunk),
-                            Err(_) => break,
+                Event::UserEvent(UserEvent::PtyChunk(tab_id, script_bytes)) => {
+                    // Drain this tab's PTY channel (hidden tabs too:
+                    // their terminal state must keep up, they just are
+                    // not rendered).
+                    if let Some(idx) = app.tab_index_by_id(tab_id) {
+                        loop {
+                            let chunk = app.tabs[idx].pty_rx.try_recv();
+                            match chunk {
+                                Ok(chunk) => app.feed_pty(idx, &chunk),
+                                Err(_) => break,
+                            }
+                        }
+                        // Smoke-script bytes are written to the PTY as input.
+                        if !script_bytes.is_empty() {
+                            app.tabs[idx].write_input(&script_bytes);
+                        }
+                        if app.tabs[idx].dirty && idx == app.active {
+                            app.window.request_redraw();
                         }
                     }
-                    // Smoke-script bytes are written to the PTY as input.
-                    if !script_bytes.is_empty() {
-                        use std::io::Write;
-                        let _ = app.pty_writer.write_all(&script_bytes);
-                        let _ = app.pty_writer.flush();
-                    }
-                    if app.dirty {
-                        app.window.request_redraw();
-                    }
                 }
-                Event::UserEvent(UserEvent::ChildExited) => {
-                    elwt.exit();
+                Event::UserEvent(UserEvent::ChildExited(tab_id)) => {
+                    app.close_tab_by_id(tab_id);
                 }
                 Event::UserEvent(UserEvent::Blink) => {
-                    if app.term.cursor().style.blinking() && app.render_cfg.cursor_blinking {
+                    let tab = &app.tabs[app.active];
+                    if tab.term.cursor().style.blinking() && app.render_cfg.cursor_blinking {
                         app.window.request_redraw();
                     }
                 }
@@ -477,7 +459,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                     }
                     WindowEvent::Focused(f) => {
                         app.focused = f;
-                        app.dirty = true;
+                        app.tabs[app.active].dirty = true;
                         app.window.request_redraw();
                     }
                     WindowEvent::ModifiersChanged(m) => {
@@ -501,8 +483,12 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                     _ => {}
                 },
                 Event::AboutToWait => {
-                    if app.dirty {
-                        app.dirty = false;
+                    if app.quit {
+                        elwt.exit();
+                        return;
+                    }
+                    if app.tabs[app.active].dirty {
+                        app.tabs[app.active].dirty = false;
                         app.window.request_redraw();
                     }
                     if let Some(deadline) = app.smoke_deadline {
@@ -515,6 +501,106 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
             }
         })
         .map_err(|e| format!("event loop run: {e}"))
+}
+
+/// Spawn a new tab: PTY + terminal + reader thread. The reader thread
+/// tags every wakeup with the tab id so the event loop can route output
+/// to the right terminal even for hidden tabs.
+fn spawn_tab(
+    cfg: &Config,
+    id: u64,
+    cols: usize,
+    rows: usize,
+    command: Option<Vec<String>>,
+    cwd: Option<PathBuf>,
+    proxy: EventLoopProxy<UserEvent>,
+) -> Result<Tab, String> {
+    let mut term = Terminal::new(cols, rows, cfg.scrolling.history);
+    term.set_reflow_on_resize(cfg.scrolling.reflow_on_resize);
+    cfg.apply_colors(&mut term);
+
+    let spawn = SpawnOptions {
+        command: command.or_else(|| {
+            if cfg.shell.program.is_empty() {
+                None
+            } else {
+                let mut argv = vec![cfg.shell.program.clone()];
+                argv.extend(cfg.shell.args.iter().cloned());
+                Some(argv)
+            }
+        }),
+        cwd,
+        cols: cols as u16,
+        rows: rows as u16,
+        env: cfg
+            .terminal
+            .env
+            .iter()
+            .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+            .collect(),
+        term: cfg.terminal.term.clone(),
+    };
+    // Title defaults to the program name ($SHELL when no command was
+    // given); OSC 0/2 title reports from the child update it later
+    // (synced in feed_pty from term.title).
+    let title = spawn
+        .command
+        .as_ref()
+        .and_then(|c| c.first())
+        .cloned()
+        .or_else(|| std::env::var("SHELL").ok())
+        .and_then(|p| {
+            std::path::Path::new(&p)
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "shell".to_string());
+
+    let mut pty = PtySession::spawn(&spawn).map_err(|e| e.to_string())?;
+    let mut reader = pty.take_reader();
+    let pty_writer = pty.take_writer();
+
+    // Reader thread → channel → proxy wakeups.
+    let (tx, pty_rx) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match std::io::Read::read(&mut reader, &mut buf) {
+                Ok(0) => {
+                    let _ = proxy.send_event(UserEvent::ChildExited(id));
+                    break;
+                }
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                    let _ = proxy.send_event(UserEvent::PtyChunk(id, Vec::new()));
+                }
+                Err(_) => {
+                    let _ = proxy.send_event(UserEvent::ChildExited(id));
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok(Tab {
+        id,
+        title,
+        term,
+        processor: Processor::new(),
+        pty,
+        pty_writer,
+        pty_rx,
+        selection: None,
+        selecting: false,
+        last_click: None,
+        scroll_offset: 0,
+        ime: ImeComposition::default(),
+        dirty: true,
+        modify_other_keys: 0,
+        kitty_flags: 0,
+    })
 }
 
 fn make_render_config(cfg: &Config, scale: f64) -> RenderConfig {
@@ -567,12 +653,27 @@ fn make_render_config(cfg: &Config, scale: f64) -> RenderConfig {
 }
 
 impl App {
-    /// Feed PTY output through the protocol processor.
-    fn feed_pty(&mut self, chunk: &[u8]) {
+    fn tab_index_by_id(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// Height of the tab bar in physical pixels (0 = hidden).
+    fn tab_bar_height(&self) -> f32 {
+        let show = !self.config.tabs.hide_when_single || self.tabs.len() > 1;
+        if show {
+            self.fs.metrics().cell_height + 4.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Feed PTY output of tab `idx` through its protocol processor.
+    fn feed_pty(&mut self, idx: usize, chunk: &[u8]) {
         if chunk.is_empty() {
             return;
         }
-        let events = self.processor.feed(chunk, &mut self.term);
+        let tab = &mut self.tabs[idx];
+        let events = tab.processor.feed(chunk, &mut tab.term);
         for ev in events {
             use koga_protocol::performer::AppEvent;
             match ev {
@@ -592,7 +693,7 @@ impl App {
                             if let Ok(text) = cb.get_text() {
                                 let encoded = base64_encode(text.as_bytes());
                                 let resp = format!("\x1b]52;c;{encoded}\x07");
-                                self.term.queue_response(resp.as_bytes());
+                                tab.term.queue_response(resp.as_bytes());
                             }
                         }
                     }
@@ -600,18 +701,20 @@ impl App {
                 AppEvent::Notify { .. } => {}
             }
         }
-        // Send query responses back to the child.
-        let response = self.term.take_response();
-        if !response.is_empty() {
-            use std::io::Write;
-            let _ = self.pty_writer.write_all(&response);
-            let _ = self.pty_writer.flush();
+        // Sync the tab title from OSC 0/2 window-title reports.
+        if tab.term.damage().title && !tab.term.title.is_empty() {
+            tab.title = tab.term.title.clone();
         }
-        if self.term.damage().is_damaged() {
-            self.term.take_damage();
-            self.dirty = true;
+        // Send query responses back to the child.
+        let response = tab.term.take_response();
+        if !response.is_empty() {
+            tab.write_input(&response);
+        }
+        if tab.term.damage().is_damaged() {
+            tab.term.take_damage();
+            tab.dirty = true;
             // New output snaps the view back to the live bottom.
-            self.scroll_offset = 0;
+            tab.scroll_offset = 0;
         }
     }
 
@@ -623,12 +726,18 @@ impl App {
         let m = self.fs.metrics();
         let pad_x = self.render_cfg.padding[0];
         let pad_y = self.render_cfg.padding[1];
+        let bar_h = self.tab_bar_height();
         let cols = ((size.width as f32 - pad_x * 2.0) / m.cell_width).max(2.0) as usize;
-        let rows = ((size.height as f32 - pad_y * 2.0) / m.cell_height).max(1.0) as usize;
-        if self.term.resize(cols, rows) {
-            let _ = self.pty.resize(cols as u16, rows as u16);
+        let rows =
+            ((size.height as f32 - pad_y * 2.0 - bar_h) / m.cell_height).max(1.0) as usize;
+        // All tabs resize, so a background tab has the correct geometry
+        // when it becomes active.
+        for tab in &mut self.tabs {
+            if tab.term.resize(cols, rows) {
+                let _ = tab.pty.resize(cols as u16, rows as u16);
+            }
+            tab.dirty = true;
         }
-        self.dirty = true;
         self.window.request_redraw();
     }
 
@@ -637,22 +746,43 @@ impl App {
         self.base_px_size = px;
         self.fs.set_px_size(px);
         self.render_cfg = make_render_config(&self.config, scale);
-        self.dirty = true;
+        for tab in &mut self.tabs {
+            tab.dirty = true;
+        }
     }
 
     fn redraw(&mut self) {
+        let bar_h = self.tab_bar_height();
+        let tab_bar = if bar_h > 0.0 {
+            Some(koga_render::TabBar {
+                tabs: self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| koga_render::TabInfo {
+                        title: t.title.clone(),
+                        active: i == self.active,
+                    })
+                    .collect(),
+                height_px: bar_h,
+            })
+        } else {
+            None
+        };
+        let tab = &self.tabs[self.active];
         let view = ViewState {
-            scroll_offset: self.scroll_offset,
-            selection: self.selection,
-            ime: if self.ime.preedit.is_empty() {
+            scroll_offset: tab.scroll_offset,
+            selection: tab.selection,
+            ime: if tab.ime.preedit.is_empty() {
                 None
             } else {
-                Some(self.ime.clone())
+                Some(tab.ime.clone())
             },
             time_seconds: self.start_time.elapsed().as_secs_f32(),
             focused: self.focused,
+            tab_bar,
         };
-        let scene = build_scene(&self.term, &mut self.fs, &self.render_cfg, &view);
+        let scene = build_scene(&tab.term, &mut self.fs, &self.render_cfg, &view);
         self.backend.render(&scene, &self.fs);
         self.update_ime_cursor_area();
     }
@@ -662,14 +792,15 @@ impl App {
             return;
         }
         let m = self.fs.metrics();
-        let cursor = self.term.cursor();
+        let tab = &self.tabs[self.active];
+        let cursor = tab.term.cursor();
         let x = self.render_cfg.padding[0] + cursor.point.col as f32 * m.cell_width;
-        let y = self.render_cfg.padding[1] + cursor.point.line.0.max(0) as f32 * m.cell_height;
+        let y = self.render_cfg.padding[1]
+            + self.tab_bar_height()
+            + cursor.point.line.0.max(0) as f32 * m.cell_height;
         let pos = PhysicalPosition::new(x as f64, y as f64);
         let size = PhysicalSize::new(m.cell_width as f64, m.cell_height as f64);
-        let _ = self
-            .window
-            .set_ime_cursor_area(pos, size);
+        let _ = self.window.set_ime_cursor_area(pos, size);
     }
 
     fn take_screenshot(&mut self) {
@@ -689,6 +820,86 @@ impl App {
         }
     }
 
+    // -- tabs ---------------------------------------------------------------
+
+    fn new_tab(&mut self) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let (cols, rows) = {
+            let t = &self.tabs[self.active];
+            (t.term.cols(), t.term.rows())
+        };
+        match spawn_tab(
+            &self.config,
+            id,
+            cols,
+            rows,
+            None,
+            self.spawn_cwd.clone(),
+            self.proxy.clone(),
+        ) {
+            Ok(tab) => {
+                self.tabs.push(tab);
+                self.active = self.tabs.len() - 1;
+                // The tab bar may have appeared; re-derive the grid.
+                let size = self.window.inner_size();
+                self.resize(size);
+            }
+            Err(e) => eprintln!("koga: failed to open tab: {e}"),
+        }
+    }
+
+    fn close_tab_at(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 {
+            // Last tab closed: exit the application.
+            self.quit = true;
+            return;
+        }
+        // Dropping the Tab drops the PtySession, which kills the child.
+        self.tabs.remove(idx);
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        } else if self.active > idx {
+            self.active -= 1;
+        }
+        // The tab bar may have disappeared; re-derive the grid.
+        let size = self.window.inner_size();
+        self.resize(size);
+        self.tabs[self.active].dirty = true;
+        self.window.request_redraw();
+    }
+
+    fn close_tab_by_id(&mut self, id: u64) {
+        if let Some(idx) = self.tab_index_by_id(id) {
+            self.close_tab_at(idx);
+        }
+    }
+
+    fn cycle_tab(&mut self, delta: isize) {
+        let n = self.tabs.len() as isize;
+        if n <= 1 {
+            return;
+        }
+        self.active = (self.active as isize + delta).rem_euclid(n) as usize;
+        self.tabs[self.active].dirty = true;
+        self.window.request_redraw();
+    }
+
+    /// Move the active tab left (-1) or right (+1) in the tab order.
+    fn reorder_tab(&mut self, delta: isize) {
+        let n = self.tabs.len() as isize;
+        if n <= 1 {
+            return;
+        }
+        let from = self.active as isize;
+        let to = (from + delta).rem_euclid(n) as usize;
+        let tab = self.tabs.remove(self.active);
+        self.tabs.insert(to, tab);
+        self.active = to;
+        self.tabs[self.active].dirty = true;
+        self.window.request_redraw();
+    }
+
     // -- input ------------------------------------------------------------
 
     fn mods(&self) -> Modifiers {
@@ -702,6 +913,28 @@ impl App {
 
     fn on_key(&mut self, event: &winit::event::KeyEvent) {
         let mods = self.mods();
+        // Tab cycling: Ctrl+Tab / Ctrl+Shift+Tab on all platforms.
+        if mods.ctrl
+            && !mods.alt
+            && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Tab))
+        {
+            self.cycle_tab(if mods.shift { -1 } else { 1 });
+            return;
+        }
+        // Tab reordering: Ctrl+Shift+PageUp / Ctrl+Shift+PageDown.
+        if mods.ctrl && mods.shift && !mods.alt {
+            match event.logical_key.as_ref() {
+                Key::Named(NamedKey::PageUp) => {
+                    self.reorder_tab(-1);
+                    return;
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    self.reorder_tab(1);
+                    return;
+                }
+                _ => {}
+            }
+        }
         // GUI-level shortcuts (Ctrl+Shift+... / Cmd+... on macOS).
         let command_mod = if cfg!(target_os = "macos") {
             mods.super_key
@@ -716,6 +949,15 @@ impl App {
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("v") => {
                     self.paste_clipboard();
+                    return;
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("t") => {
+                    self.new_tab();
+                    return;
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("w") => {
+                    let active = self.active;
+                    self.close_tab_at(active);
                     return;
                 }
                 Key::Character(c) if c == "+" || c == "=" => {
@@ -735,35 +977,30 @@ impl App {
         }
 
         let (key, text) = map_key(event);
+        let tab = &mut self.tabs[self.active];
         let protocol = koga_input::keyboard_protocol(
-            &self.term.modes,
-            self.modify_other_keys,
-            self.kitty_flags,
+            &tab.term.modes,
+            tab.modify_other_keys,
+            tab.kitty_flags,
             false,
         );
         if let Some(k) = key {
             if let Some(bytes) =
-                koga_input::encode_key(k, mods, text.as_deref(), &self.term.modes, protocol)
+                koga_input::encode_key(k, mods, text.as_deref(), &tab.term.modes, protocol)
             {
-                self.write_input(&bytes);
+                tab.write_input(&bytes);
             }
         } else if let Some(t) = text {
             if !t.is_empty() && !mods.ctrl && !mods.super_key {
                 let bytes = koga_input::encode_text(&t, mods.alt);
-                self.write_input(&bytes);
+                tab.write_input(&bytes);
             }
         }
         // Any key press snaps back to the live view.
-        if self.scroll_offset > 0 {
-            self.scroll_offset = 0;
-            self.dirty = true;
+        if tab.scroll_offset > 0 {
+            tab.scroll_offset = 0;
+            tab.dirty = true;
         }
-    }
-
-    fn write_input(&mut self, bytes: &[u8]) {
-        use std::io::Write;
-        let _ = self.pty_writer.write_all(bytes);
-        let _ = self.pty_writer.flush();
     }
 
     fn on_ime(&mut self, ime: Ime) {
@@ -774,46 +1011,51 @@ impl App {
             }
             Ime::Disabled => {
                 self.ime_enabled = false;
-                self.ime.preedit.clear();
-                self.dirty = true;
+                let tab = &mut self.tabs[self.active];
+                tab.ime.preedit.clear();
+                tab.dirty = true;
             }
             Ime::Preedit(text, cursor) => {
                 // Preedit is NEVER sent to the PTY; it is rendered as an
                 // overlay at the cursor.
-                self.ime.preedit = text;
-                self.ime.cursor_byte = cursor.map(|(start, _)| start);
-                self.dirty = true;
+                let tab = &mut self.tabs[self.active];
+                tab.ime.preedit = text;
+                tab.ime.cursor_byte = cursor.map(|(start, _)| start);
+                tab.dirty = true;
                 self.window.request_redraw();
             }
             Ime::Commit(text) => {
-                self.ime.preedit.clear();
+                let tab = &mut self.tabs[self.active];
+                tab.ime.preedit.clear();
                 if !text.is_empty() {
                     let bytes = koga_input::encode_text(&text, false);
-                    self.write_input(&bytes);
+                    tab.write_input(&bytes);
                 }
-                self.dirty = true;
+                tab.dirty = true;
             }
         }
     }
 
-    /// Cell coordinates for a physical cursor position.
+    /// Cell coordinates for a physical cursor position (active tab).
     fn cell_at(&self, pos: PhysicalPosition<f64>) -> Point {
         let m = self.fs.metrics();
+        let tab = &self.tabs[self.active];
         let col = ((pos.x - self.render_cfg.padding[0] as f64) / m.cell_width as f64)
             .floor()
             .max(0.0) as usize;
-        let row = ((pos.y - self.render_cfg.padding[1] as f64) / m.cell_height as f64)
+        let row = ((pos.y - self.render_cfg.padding[1] as f64 - self.tab_bar_height() as f64)
+            / m.cell_height as f64)
             .floor()
             .max(0.0) as usize;
-        let col = col.min(self.term.cols() - 1);
-        let row = row.min(self.term.rows() - 1);
-        Point::new(Line(row as isize - self.scroll_offset as isize), col)
+        let col = col.min(tab.term.cols() - 1);
+        let row = row.min(tab.term.rows() - 1);
+        Point::new(Line(row as isize - tab.scroll_offset as isize), col)
     }
 
     fn on_mouse_input(&mut self, state: winit::event::ElementState, button: MouseButton) {
         let mods = self.mods();
         // Mouse reporting to the child takes priority when enabled.
-        if self.term.modes.mouse_mode != koga_core::mode::MouseMode::None {
+        if self.tabs[self.active].term.modes.mouse_mode != koga_core::mode::MouseMode::None {
             if let Some(pos) = self.last_cursor_pos() {
                 let cell = self.cell_at(pos);
                 let (mb, pressed) = match (button, state) {
@@ -832,14 +1074,15 @@ impl App {
                     _ => return,
                 };
                 let _ = pressed;
+                let tab = &mut self.tabs[self.active];
                 if let Some(bytes) = koga_input::encode_mouse(
                     mb,
                     mods,
                     cell.col,
                     cell.line.0.max(0) as usize,
-                    &self.term.modes,
+                    &tab.term.modes,
                 ) {
-                    self.write_input(&bytes);
+                    tab.write_input(&bytes);
                 }
                 return;
             }
@@ -855,69 +1098,74 @@ impl App {
                 };
                 let cell = self.cell_at(pos);
                 let now = Instant::now();
-                let multi = self
+                let tab = &mut self.tabs[self.active];
+                let multi = tab
                     .last_click
                     .map(|(t, p)| now.duration_since(t) < Duration::from_millis(400) && p == cell)
                     .unwrap_or(false);
                 let click_count = if multi {
-                    self.last_click.map(|_| 2).unwrap_or(1) + 1
+                    tab.last_click.map(|_| 2).unwrap_or(1) + 1
                 } else {
                     1
                 };
-                self.last_click = Some((now, cell));
+                tab.last_click = Some((now, cell));
                 match click_count {
                     1 => {
-                        self.selection = Some(Selection::new(cell, cell, SelectionKind::Simple));
-                        self.selecting = true;
+                        tab.selection = Some(Selection::new(cell, cell, SelectionKind::Simple));
+                        tab.selecting = true;
                     }
                     2 => {
-                        self.selection =
-                            Some(semantic_selection_at(self.term.grid(), cell));
-                        self.selecting = false;
+                        tab.selection =
+                            Some(semantic_selection_at(tab.term.grid(), cell));
+                        tab.selecting = false;
                     }
                     _ => {
-                        self.selection = Some(line_selection_at(self.term.grid(), cell));
-                        self.selecting = false;
-                        self.last_click = None;
+                        tab.selection = Some(line_selection_at(tab.term.grid(), cell));
+                        tab.selecting = false;
+                        tab.last_click = None;
                     }
                 }
-                self.dirty = true;
+                tab.dirty = true;
                 self.window.request_redraw();
             }
             winit::event::ElementState::Released => {
-                self.selecting = false;
+                self.tabs[self.active].selecting = false;
             }
         }
     }
 
     fn on_cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.set_last_cursor_pos(position);
-        if self.selecting {
+        if self.tabs[self.active].selecting {
             let cell = self.cell_at(position);
-            if let Some(sel) = &mut self.selection {
+            let tab = &mut self.tabs[self.active];
+            if let Some(sel) = &mut tab.selection {
                 sel.end = cell;
-                self.dirty = true;
+                tab.dirty = true;
                 self.window.request_redraw();
             }
             return;
         }
         // Motion reporting for mouse-enabled applications.
         if matches!(
-            self.term.modes.mouse_mode,
+            self.tabs[self.active].term.modes.mouse_mode,
             koga_core::mode::MouseMode::ButtonEvent | koga_core::mode::MouseMode::AnyEvent
         ) {
             let cell = self.cell_at(position);
             let buttons = self.held_mouse_buttons();
-            if buttons != 0 || self.term.modes.mouse_mode == koga_core::mode::MouseMode::AnyEvent
-            {
+            let any_event =
+                self.tabs[self.active].term.modes.mouse_mode == koga_core::mode::MouseMode::AnyEvent;
+            if buttons != 0 || any_event {
+                let mods = self.mods();
+                let tab = &mut self.tabs[self.active];
                 if let Some(bytes) = koga_input::encode_mouse(
                     koga_input::MouseButton::Motion(buttons),
-                    self.mods(),
+                    mods,
                     cell.col,
                     cell.line.0.max(0) as usize,
-                    &self.term.modes,
+                    &tab.term.modes,
                 ) {
-                    self.write_input(&bytes);
+                    tab.write_input(&bytes);
                 }
             }
         }
@@ -926,7 +1174,7 @@ impl App {
     fn held_mouse_buttons(&self) -> u8 {
         // Tracked via winit's global state is not available; approximate
         // with the selecting flag (left button drag).
-        if self.selecting {
+        if self.tabs[self.active].selecting {
             1
         } else {
             0
@@ -942,7 +1190,7 @@ impl App {
         let amount = (lines * multiplier) as isize;
 
         // Mouse reporting gets wheel events as button 4/5.
-        if self.term.modes.mouse_mode != koga_core::mode::MouseMode::None {
+        if self.tabs[self.active].term.modes.mouse_mode != koga_core::mode::MouseMode::None {
             if let Some(pos) = self.last_cursor_pos() {
                 let cell = self.cell_at(pos);
                 let mb = if amount > 0 {
@@ -950,15 +1198,17 @@ impl App {
                 } else {
                     koga_input::MouseButton::WheelDown
                 };
+                let mods = self.mods();
+                let tab = &mut self.tabs[self.active];
                 for _ in 0..amount.abs().min(5) {
                     if let Some(bytes) = koga_input::encode_mouse(
                         mb,
-                        self.mods(),
+                        mods,
                         cell.col,
                         cell.line.0.max(0) as usize,
-                        &self.term.modes,
+                        &tab.term.modes,
                     ) {
-                        self.write_input(&bytes);
+                        tab.write_input(&bytes);
                     }
                 }
                 return;
@@ -966,21 +1216,23 @@ impl App {
         }
 
         // Viewport scrolling into scrollback.
-        let max_offset = self.term.grid().history_size();
+        let max_offset = self.tabs[self.active].term.grid().history_size();
+        let tab = &mut self.tabs[self.active];
         if amount > 0 {
-            self.scroll_offset = (self.scroll_offset + amount as usize).min(max_offset);
+            tab.scroll_offset = (tab.scroll_offset + amount as usize).min(max_offset);
         } else {
-            self.scroll_offset = self.scroll_offset.saturating_sub((-amount) as usize);
+            tab.scroll_offset = tab.scroll_offset.saturating_sub((-amount) as usize);
         }
-        self.dirty = true;
+        tab.dirty = true;
         self.window.request_redraw();
     }
 
     fn copy_selection(&mut self) {
-        let Some(sel) = self.selection else {
+        let tab = &self.tabs[self.active];
+        let Some(sel) = tab.selection else {
             return;
         };
-        let text = sel.to_text(self.term.grid());
+        let text = sel.to_text(tab.term.grid());
         if text.is_empty() {
             return;
         }
@@ -994,11 +1246,12 @@ impl App {
             return;
         };
         if let Ok(text) = cb.get_text() {
+            let tab = &mut self.tabs[self.active];
             let framed = koga_input::bracketed_paste(
                 text.as_bytes(),
-                self.term.modes.bracketed_paste,
+                tab.term.modes.bracketed_paste,
             );
-            self.write_input(&framed);
+            tab.write_input(&framed);
         }
     }
 

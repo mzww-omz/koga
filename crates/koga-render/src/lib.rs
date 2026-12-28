@@ -161,6 +161,23 @@ pub struct ImeComposition {
     pub cursor_byte: Option<usize>,
 }
 
+/// One tab in the tab bar (app-level UI rendered into the shared scene).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabInfo {
+    pub title: String,
+    pub active: bool,
+}
+
+/// Tab bar description for the shared render model. When present,
+/// `build_scene` reserves `height_px` at the top of the frame and draws
+/// a minimal monochrome tab bar there. Both GPU backends consume the
+/// resulting items identically.
+#[derive(Clone, Debug, Default)]
+pub struct TabBar {
+    pub tabs: Vec<TabInfo>,
+    pub height_px: f32,
+}
+
 /// Per-frame view state: scrollback offset, selection, IME, time.
 #[derive(Clone, Debug, Default)]
 pub struct ViewState {
@@ -171,6 +188,8 @@ pub struct ViewState {
     /// Seconds, for cursor blink phase.
     pub time_seconds: f32,
     pub focused: bool,
+    /// Tab bar overlay; None hides it (single-tab mode).
+    pub tab_bar: Option<TabBar>,
 }
 
 /// The xterm 256-color palette (16 system + 216 cube + 24 grays).
@@ -225,11 +244,14 @@ pub fn build_scene(
     let cw = m.cell_width;
     let ch = m.cell_height;
     let pad_x = cfg.padding[0];
-    let pad_y = cfg.padding[1];
+    // The tab bar (if any) occupies the top `bar_h` pixels; all terminal
+    // content is shifted down by re-basing pad_y.
+    let bar_h = view.tab_bar.as_ref().map(|t| t.height_px).unwrap_or(0.0);
+    let pad_y = cfg.padding[1] + bar_h;
     let cols = term.cols();
     let rows = term.rows();
     let width_px = (pad_x * 2.0 + cols as f32 * cw).ceil() as u32;
-    let height_px = (pad_y * 2.0 + rows as f32 * ch).ceil() as u32;
+    let height_px = (bar_h + cfg.padding[1] * 2.0 + rows as f32 * ch).ceil() as u32;
 
     let mut scene = Scene {
         clear_color: Rgba::from_rgb(term.colors.background(), cfg.background_opacity),
@@ -237,6 +259,12 @@ pub fn build_scene(
         width_px,
         height_px,
     };
+
+    // Tab bar is drawn first (bottom of the z-order); terminal content
+    // never overlaps its area because of the pad_y shift above.
+    if let Some(bar) = &view.tab_bar {
+        push_tab_bar(&mut scene, fs, cfg, bar, width_px, cw, ch, m.baseline);
+    }
 
     let grid = term.grid();
     let modes = &term.modes;
@@ -371,6 +399,160 @@ pub fn build_scene(
     }
 
     scene
+}
+
+/// Scale an RGB color's channels by a factor (clamped).
+fn scale_rgb(c: Rgb, f: f32) -> Rgb {
+    let s = |v: u8| (v as f32 * f).clamp(0.0, 255.0) as u8;
+    Rgb::new(s(c.r), s(c.g), s(c.b))
+}
+
+/// Linear mix of two RGB colors; t=0 gives a, t=1 gives b.
+fn mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).clamp(0.0, 255.0) as u8;
+    Rgb::new(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b))
+}
+
+/// Draw the minimal monochrome tab bar: bar background, one rect per
+/// tab (active tab slightly lighter), 1px separators, and title text.
+/// No buttons, badges, or decorations. Colors derive from the
+/// configured background/foreground so the bar follows light and dark
+/// configurations without dedicated options.
+fn push_tab_bar(
+    scene: &mut Scene,
+    fs: &mut FontSystem,
+    cfg: &RenderConfig,
+    bar: &TabBar,
+    width_px: u32,
+    cw: f32,
+    ch: f32,
+    baseline: f32,
+) {
+    let h = bar.height_px;
+    if h <= 0.0 || bar.tabs.is_empty() {
+        return;
+    }
+    let bg = cfg.background;
+    let fg = cfg.foreground;
+    let bar_bg = scale_rgb(bg, 0.82);
+    let active_bg = mix_rgb(bg, fg, 0.14);
+    let separator = mix_rgb(bg, fg, 0.18);
+    let inactive_fg = mix_rgb(bg, fg, 0.55);
+
+    scene.items.push(RenderItem::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: width_px as f32,
+        h,
+        color: Rgba::from_rgb(bar_bg, 1.0),
+    });
+
+    let pad = cw;
+    let max_title_w = cw * 24.0;
+    let mut x = 0.0f32;
+    for (i, tab) in bar.tabs.iter().enumerate() {
+        // Shape first to measure, then draw the rect, then the glyphs.
+        let Some((shaped, base_face)) = shape_ui_text(fs, &tab.title) else {
+            continue;
+        };
+        let title_w = shaped
+            .iter()
+            .map(|g| g.x_advance)
+            .sum::<f32>()
+            .min(max_title_w);
+        let w = title_w + pad * 2.0;
+
+        if i > 0 {
+            scene.items.push(RenderItem::Rect {
+                x,
+                y: h * 0.2,
+                w: 1.0,
+                h: h * 0.6,
+                color: Rgba::from_rgb(separator, 1.0),
+            });
+        }
+        if tab.active {
+            scene.items.push(RenderItem::Rect {
+                x,
+                y: 0.0,
+                w,
+                h,
+                color: Rgba::from_rgb(active_bg, 1.0),
+            });
+        }
+        let color = Rgba::from_rgb(if tab.active { fg } else { inactive_fg }, 1.0);
+        let text_y = (h - ch) * 0.5;
+        emit_ui_text(
+            scene, fs, &shaped, base_face, &tab.title, x + pad, text_y, color, max_title_w,
+            baseline,
+        );
+        x += w;
+    }
+}
+
+/// Shape one line of UI text with the primary face. Returns the shaped
+/// glyphs and the base face id.
+fn shape_ui_text(
+    fs: &mut FontSystem,
+    text: &str,
+) -> Option<(Vec<koga_text::ShapedGlyph>, koga_text::FaceId)> {
+    let first = text.chars().next().unwrap_or(' ');
+    let face = fs.resolve_char(first, false, false)?;
+    let shaped = fs.shape(face, text);
+    Some((shaped, face))
+}
+
+/// Emit previously-shaped UI text glyphs at (`x`, `y_top`), clipped to
+/// `max_width` pixels of advance. Fallback faces are resolved per
+/// cluster, mirroring the terminal cell text path.
+#[allow(clippy::too_many_arguments)]
+fn emit_ui_text(
+    scene: &mut Scene,
+    fs: &mut FontSystem,
+    shaped: &[koga_text::ShapedGlyph],
+    base_face: koga_text::FaceId,
+    text: &str,
+    x: f32,
+    y_top: f32,
+    color: Rgba,
+    max_width: f32,
+    baseline: f32,
+) {
+    let mut pen = x;
+    for sg in shaped {
+        if pen - x + sg.x_advance > max_width {
+            break;
+        }
+        let cluster = sg.cluster as usize;
+        let ch_first = text
+            .get(cluster..)
+            .and_then(|t| t.chars().next())
+            .unwrap_or(' ');
+        let face_id = fs.resolve_char(ch_first, false, false).unwrap_or(base_face);
+        let Some(cached) = fs.rasterize(face_id, sg.glyph_id) else {
+            pen += sg.x_advance;
+            continue;
+        };
+        if cached.page != u32::MAX && cached.width > 0 && cached.height > 0 {
+            let (u0, v0, u1, v1) = cached.uv_rect();
+            let gx = pen + sg.x_offset + cached.bearing_x;
+            let baseline_y = y_top + baseline;
+            let gy = baseline_y - (cached.bearing_y + cached.height as f32) - sg.y_offset;
+            scene.items.push(RenderItem::Glyph {
+                page: cached.page,
+                u0,
+                v0,
+                u1,
+                v1,
+                x: gx,
+                y: gy,
+                w: cached.width as f32,
+                h: cached.height as f32,
+                color,
+            });
+        }
+        pen += sg.x_advance;
+    }
 }
 
 /// Emit glyph quads for one row. Cells are grouped into runs of

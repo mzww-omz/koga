@@ -272,3 +272,79 @@ fn scrollback_viewport_renders_history_lines() {
     };
     assert!(cursor_rects(&scrolled) < cursor_rects(&live) || scrolled.glyph_count() > 0);
 }
+
+#[test]
+fn tab_bar_reserves_space_and_draws_tabs() {
+    let Some(mut fs) = test_fs() else { return };
+    let mut t = Terminal::new(80, 24, 100);
+    type_str(&mut t, "hello");
+    let cfg = RenderConfig::default();
+    let m = fs.metrics();
+
+    // Without a tab bar: content starts at the configured padding.
+    let plain = build_scene(&t, &mut fs, &cfg, &view());
+    let plain_first_glyph_y = plain
+        .items
+        .iter()
+        .find_map(|i| match i {
+            RenderItem::Glyph { y, .. } => Some(*y),
+            _ => None,
+        })
+        .expect("glyph in plain scene");
+
+    // With a tab bar: same content must be shifted down by the bar height.
+    let bar_h = m.cell_height + 4.0;
+    let view = ViewState {
+        tab_bar: Some(TabBar {
+            tabs: vec![
+                TabInfo { title: "bash".into(), active: true },
+                TabInfo { title: "vim".into(), active: false },
+            ],
+            height_px: bar_h,
+        }),
+        ..view()
+    };
+    let scene = build_scene(&t, &mut fs, &cfg, &view);
+
+    // Bar background rect covers the full width at the top.
+    let bar_rect = scene.items.iter().any(|i| matches!(
+        i,
+        RenderItem::Rect { x: 0.0, y: 0.0, w, h, .. } if *w >= scene.width_px as f32 && *h == bar_h
+    ));
+    assert!(bar_rect, "tab bar background rect missing");
+
+    // Terminal glyphs shifted down by exactly bar_h.
+    let shifted_y = scene
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            RenderItem::Glyph { y, .. } if *y > bar_h => Some(*y),
+            _ => None,
+        })
+        .next()
+        .expect("shifted terminal glyph");
+    assert!(
+        (shifted_y - plain_first_glyph_y - bar_h).abs() < 0.01,
+        "content not shifted by bar height: plain={plain_first_glyph_y} shifted={shifted_y} bar_h={bar_h}"
+    );
+
+    // Scene height accounts for the bar exactly once.
+    assert_eq!(
+        scene.height_px,
+        (bar_h + cfg.padding[1] * 2.0 + 24.0 * m.cell_height).ceil() as u32
+    );
+}
+
+#[test]
+fn tab_bar_hidden_when_none() {
+    let Some(mut fs) = test_fs() else { return };
+    let t = Terminal::new(80, 24, 100);
+    let cfg = RenderConfig::default();
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
+    // No full-width top rect when the bar is absent.
+    let has_bar = scene.items.iter().any(|i| matches!(
+        i,
+        RenderItem::Rect { x: 0.0, y: 0.0, w, .. } if *w >= scene.width_px as f32
+    ));
+    assert!(!has_bar, "unexpected tab bar rect without tab_bar state");
+}

@@ -21,9 +21,9 @@ pub enum MouseEncoding {
     #[default]
     /// X10/UTF-8-less default encoding.
     Default,
-    Utf8,  // 1005
-    Sgr,   // 1006
-    Urxvt, // 1015
+    Utf8,      // 1005
+    Sgr,       // 1006
+    Urxvt,     // 1015
     SgrPixels, // 1016
 }
 
@@ -133,7 +133,7 @@ impl Modes {
             69 => self.lr_margin,
             87 => self.erase_control,
             1004 => self.focus_reporting,
-            1047 | 1048 | 1049 => self.alt_screen,
+            1047..=1049 => self.alt_screen,
             2004 => self.bracketed_paste,
             2026 => self.synchronized_output,
             1000 => self.mouse_mode == MouseMode::Normal,
@@ -160,7 +160,11 @@ impl Modes {
             7 => self.autowrap = value,
             8 => self.auto_repeat = value,
             9 => {
-                self.mouse_mode = if value { MouseMode::X10 } else { MouseMode::None }
+                self.mouse_mode = if value {
+                    MouseMode::X10
+                } else {
+                    MouseMode::None
+                }
             }
             25 => self.cursor_visible = value,
             66 => self.keypad_application = value,

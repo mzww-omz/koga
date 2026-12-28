@@ -21,13 +21,14 @@ impl Rgb {
 ///
 /// `Named` values are resolved through the active color palette, so themes
 /// and OSC 4/10/11 reconfiguration apply without touching cell storage.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Default)]
 pub enum Color {
     /// 24-bit true color.
     Spec(Rgb),
     /// Index into the 256-color palette.
     Indexed(u8),
     /// The configured default foreground.
+    #[default]
     Foreground,
     /// The configured default background.
     Background,
@@ -35,12 +36,6 @@ pub enum Color {
     Cursor,
     /// Named ANSI color (0-15) from the palette.
     Named(u8),
-}
-
-impl Default for Color {
-    fn default() -> Self {
-        Color::Foreground
-    }
 }
 
 impl Color {
@@ -181,7 +176,11 @@ pub fn parse_color_spec(spec: &str) -> Option<Rgb> {
             }
         }
         let digits = rest.split('/').next()?.len();
-        return Some(Rgb::new(scale(r, digits), scale(g, digits), scale(b, digits)));
+        return Some(Rgb::new(
+            scale(r, digits),
+            scale(g, digits),
+            scale(b, digits),
+        ));
     }
     if let Some(hex) = spec.strip_prefix('#') {
         return match hex.len() {
@@ -237,14 +236,23 @@ mod color_tests {
             parse_color_spec("rgb:ffff/0000/8080"),
             Some(Rgb::new(0xff, 0x00, 0x80))
         );
-        assert_eq!(parse_color_spec("rgb:f/0/8"), Some(Rgb::new(0xff, 0x00, 0x88)));
+        assert_eq!(
+            parse_color_spec("rgb:f/0/8"),
+            Some(Rgb::new(0xff, 0x00, 0x88))
+        );
     }
 
     #[test]
     fn parse_hash_form() {
-        assert_eq!(parse_color_spec("#ff0080"), Some(Rgb::new(0xff, 0x00, 0x80)));
+        assert_eq!(
+            parse_color_spec("#ff0080"),
+            Some(Rgb::new(0xff, 0x00, 0x80))
+        );
         assert_eq!(parse_color_spec("#f08"), Some(Rgb::new(0xff, 0x00, 0x88)));
-        assert_eq!(parse_color_spec("#ffff00008080"), Some(Rgb::new(0xff, 0x00, 0x80)));
+        assert_eq!(
+            parse_color_spec("#ffff00008080"),
+            Some(Rgb::new(0xff, 0x00, 0x80))
+        );
         assert_eq!(parse_color_spec("#ff"), None);
     }
 

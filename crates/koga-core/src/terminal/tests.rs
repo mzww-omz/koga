@@ -147,7 +147,7 @@ fn origin_mode_addressing() {
 }
 
 #[test]
-fn deCOM_reset_homes_cursor() {
+fn decom_reset_homes_cursor() {
     let mut t = term(10, 10);
     t.set_scroll_region(2, 5);
     t.goto(5, 5);
@@ -388,7 +388,7 @@ fn mode_1048_saves_cursor_only() {
 // -- save/restore cursor ------------------------------------------------------------------
 
 #[test]
-fn decsc_deCRC_roundtrip() {
+fn decsc_de_crc_roundtrip() {
     let mut t = term(10, 5);
     t.goto(2, 3);
     t.cursor.pen.flags.insert(Flags::BOLD);

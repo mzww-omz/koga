@@ -19,16 +19,9 @@ use koga_core::terminal::Terminal;
 pub const OSC_BUF_SIZE: usize = 256 * 1024;
 
 /// Incremental protocol processor. Owns the parser state across feeds.
+#[derive(Default)]
 pub struct Processor {
     parser: vte::Parser<OSC_BUF_SIZE>,
-}
-
-impl Default for Processor {
-    fn default() -> Self {
-        Processor {
-            parser: vte::Parser::default(),
-        }
-    }
 }
 
 impl Processor {
@@ -62,10 +55,7 @@ mod tests {
         let mut p = Processor::new();
         let mut t = Terminal::new(80, 24, 100);
         feed_str(&mut p, &mut t, "hello");
-        assert_eq!(
-            t.grid().screen_line(Line(0)).text().trim_end(),
-            "hello"
-        );
+        assert_eq!(t.grid().screen_line(Line(0)).text().trim_end(), "hello");
     }
 
     #[test]
@@ -121,7 +111,11 @@ mod tests {
     fn osc8_hyperlink() {
         let mut p = Processor::new();
         let mut t = Terminal::new(80, 24, 100);
-        feed_str(&mut p, &mut t, "\x1b]8;;https://ex.com\x1b\\link\x1b]8;;\x1b\\");
+        feed_str(
+            &mut p,
+            &mut t,
+            "\x1b]8;;https://ex.com\x1b\\link\x1b]8;;\x1b\\",
+        );
         let row = t.grid().screen_line(Line(0));
         let id = row.link_at(0).expect("hyperlink on cell");
         assert_eq!(t.hyperlink_uri(id), Some("https://ex.com"));
@@ -162,7 +156,11 @@ mod tests {
         let mut p = Processor::new();
         let mut t = Terminal::new(80, 24, 100);
         // Unknown CSI, OSC, DCS, APC, PM, SOS — none may panic or kill state.
-        feed_str(&mut p, &mut t, "\x1b[999z\x1b]999;junk\x07\x1bP999q\x1b\\\x1b_JUNK\x1b\\\x1b^PM\x1b\\\x1bXSOS\x1b\\ok");
+        feed_str(
+            &mut p,
+            &mut t,
+            "\x1b[999z\x1b]999;junk\x07\x1bP999q\x1b\\\x1b_JUNK\x1b\\\x1b^PM\x1b\\\x1bXSOS\x1b\\ok",
+        );
         assert_eq!(t.grid().screen_line(Line(0)).text().trim_end(), "ok");
     }
 

@@ -346,7 +346,9 @@ mod tests {
             c.c = '世';
             c.flags.insert(crate::cell::Flags::WIDE_CHAR);
         }
-        row.cell_mut(1).flags.insert(crate::cell::Flags::WIDE_SPACER);
+        row.cell_mut(1)
+            .flags
+            .insert(crate::cell::Flags::WIDE_SPACER);
         row.cell_mut(2).c = 'a';
         assert_eq!(row.text(), "世a ");
     }
@@ -375,7 +377,9 @@ mod tests {
         let mut row = Row::new(4);
         row.cell_mut(2).c = '世';
         row.cell_mut(2).flags.insert(crate::cell::Flags::WIDE_CHAR);
-        row.cell_mut(3).flags.insert(crate::cell::Flags::WIDE_SPACER);
+        row.cell_mut(3)
+            .flags
+            .insert(crate::cell::Flags::WIDE_SPACER);
         row.shrink_to(3);
         row.clear_dangling_wide();
         assert!(!row.cell(2).is_wide_char());

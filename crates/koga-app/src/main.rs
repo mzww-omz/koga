@@ -75,9 +75,8 @@ fn real_main() -> Result<u8, String> {
             }
             "--config" => {
                 i += 1;
-                config_path = std::path::PathBuf::from(
-                    args.get(i).ok_or("--config requires a path")?,
-                );
+                config_path =
+                    std::path::PathBuf::from(args.get(i).ok_or("--config requires a path")?);
             }
             "--working-directory" => {
                 i += 1;
@@ -95,8 +94,8 @@ fn real_main() -> Result<u8, String> {
                 break;
             }
             "--check-config" => {
-                let cfg = Config::load(&config_path)
-                    .map_err(|e| format!("configuration error: {e}"))?;
+                let cfg =
+                    Config::load(&config_path).map_err(|e| format!("configuration error: {e}"))?;
                 cfg.validate()
                     .map_err(|e| format!("configuration error: {e}"))?;
                 println!("{}: OK", config_path.display());
@@ -127,8 +126,8 @@ fn real_main() -> Result<u8, String> {
         i += 1;
     }
 
-    let config = Config::load_or_default(&config_path)
-        .map_err(|e| format!("configuration error: {e}"))?;
+    let config =
+        Config::load_or_default(&config_path).map_err(|e| format!("configuration error: {e}"))?;
 
     if headless {
         let opts = HeadlessOptions {
@@ -140,13 +139,19 @@ fn real_main() -> Result<u8, String> {
         };
         let outcome = headless::run(&opts, &config)?;
         print!("{}", outcome.screen);
-        return Ok(if outcome.success { 0 } else { outcome.exit_code as u8 });
+        return Ok(if outcome.success {
+            0
+        } else {
+            outcome.exit_code as u8
+        });
     }
 
-    Err("no display available: the GUI runner is not yet implemented in this \
+    Err(
+        "no display available: the GUI runner is not yet implemented in this \
          build. Use --headless to run a shell through the terminal core, or \
          see docs/PLATFORM_SUPPORT.md for renderer status."
-        .to_string())
+            .to_string(),
+    )
 }
 
 fn print_diagnostics(config_path: &std::path::Path) {

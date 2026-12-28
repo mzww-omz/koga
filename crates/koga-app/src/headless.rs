@@ -79,7 +79,10 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
             .terminal
             .env
             .iter()
-            .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+            .filter_map(|e| {
+                e.split_once('=')
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+            })
             .collect(),
         term: config.terminal.term.clone(),
     };
@@ -104,7 +107,11 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
         }
     });
 
-    let mut term = Terminal::new(opts.cols as usize, opts.rows as usize, config.scrolling.history);
+    let mut term = Terminal::new(
+        opts.cols as usize,
+        opts.rows as usize,
+        config.scrolling.history,
+    );
     config.apply_colors(&mut term);
     term.set_reflow_on_resize(config.scrolling.reflow_on_resize);
     let mut processor = Processor::new();
@@ -271,7 +278,12 @@ mod tests {
     fn cursor_positioning_sequences_work() {
         let outcome = run_sh("printf '\\033[2;5HXY'");
         let lines: Vec<&str> = outcome.screen.lines().collect();
-        assert_eq!(lines[1].chars().nth(4), Some('X'), "screen:\n{}", outcome.screen);
+        assert_eq!(
+            lines[1].chars().nth(4),
+            Some('X'),
+            "screen:\n{}",
+            outcome.screen
+        );
         assert_eq!(lines[1].chars().nth(5), Some('Y'));
     }
 
@@ -279,7 +291,11 @@ mod tests {
     #[cfg(unix)]
     fn erase_sequences_work() {
         let outcome = run_sh("printf 'abcdef\\033[3D\\033[K'");
-        assert!(outcome.screen.contains("abc"), "screen:\n{}", outcome.screen);
+        assert!(
+            outcome.screen.contains("abc"),
+            "screen:\n{}",
+            outcome.screen
+        );
         assert!(!outcome.screen.contains("abcdef"));
     }
 
@@ -303,7 +319,11 @@ mod tests {
     fn alternating_screen_does_not_corrupt_primary() {
         // vim-less alt screen test: switch, draw, switch back.
         let outcome = run_sh("printf 'main\\n\\033[?1049h\\033[2J\\033[Halt\\033[?1049l'");
-        assert!(outcome.screen.contains("main"), "screen:\n{}", outcome.screen);
+        assert!(
+            outcome.screen.contains("main"),
+            "screen:\n{}",
+            outcome.screen
+        );
     }
 
     #[test]
@@ -321,13 +341,18 @@ mod tests {
     #[cfg(unix)]
     fn wide_chars_render_in_cells() {
         let outcome = run_sh("printf 'A\\344\\270\\226B\\n'"); // A世B (octal UTF-8)
-        assert!(outcome.screen.contains("A世B"), "screen:\n{}", outcome.screen);
+        assert!(
+            outcome.screen.contains("A世B"),
+            "screen:\n{}",
+            outcome.screen
+        );
     }
 
     #[test]
     #[cfg(unix)]
     fn scrollback_accumulates() {
-        let outcome = run_sh("i=0; while [ $i -lt 50 ]; do printf 'line%s\\n' $i; i=$((i+1)); done");
+        let outcome =
+            run_sh("i=0; while [ $i -lt 50 ]; do printf 'line%s\\n' $i; i=$((i+1)); done");
         assert!(outcome.full_text.contains("line0"));
         assert!(outcome.full_text.contains("line49"));
         // 50 lines + prompt lines exceed the 24-line screen: history used.
@@ -424,7 +449,11 @@ mod real_app_tests {
             "vim did not write expected content; screen:\n{}",
             outcome.screen
         );
-        assert!(outcome.screen.contains("vim-rc=0"), "screen:\n{}", outcome.screen);
+        assert!(
+            outcome.screen.contains("vim-rc=0"),
+            "screen:\n{}",
+            outcome.screen
+        );
     }
 
     #[test]

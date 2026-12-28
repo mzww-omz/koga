@@ -324,7 +324,11 @@ mod tests {
     #[cfg(unix)]
     fn resize_does_not_error() {
         let opts = SpawnOptions {
-            command: Some(vec!["/bin/sh".to_string(), "-c".to_string(), "sleep 0.2".to_string()]),
+            command: Some(vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "sleep 0.2".to_string(),
+            ]),
             ..Default::default()
         };
         let session = PtySession::spawn(&opts).expect("spawn");
@@ -346,7 +350,11 @@ mod tests {
     #[cfg(unix)]
     fn drop_kills_running_child() {
         let opts = SpawnOptions {
-            command: Some(vec!["/bin/sh".to_string(), "-c".to_string(), "sleep 30".to_string()]),
+            command: Some(vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "sleep 30".to_string(),
+            ]),
             ..Default::default()
         };
         {

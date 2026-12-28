@@ -13,7 +13,6 @@ members = [
 version = "0.1.0-alpha.1"
 edition = "2021"
 license = "MIT"
-repository = "https://example.invalid/koga"
 
 [workspace.dependencies]
 vte = "0.14"

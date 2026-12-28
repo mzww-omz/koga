@@ -13,10 +13,10 @@
 use std::time::{Duration, Instant};
 
 use koga_core::grid::Line;
+use koga_core::grid::Point;
 use koga_core::search;
 use koga_core::selection::{Selection, SelectionKind};
 use koga_core::terminal::Terminal;
-use koga_core::grid::Point;
 use koga_protocol::Processor;
 
 #[derive(Default, Clone, Debug)]
@@ -359,7 +359,10 @@ fn main() {
     println!("koga benchmark suite");
     println!("  os:   {}", std::env::consts::OS);
     println!("  arch: {}", std::env::consts::ARCH);
-    println!("  cpu:  {}", std::env::var("KOGA_BENCH_CPU").unwrap_or_else(|_| "unknown (set KOGA_BENCH_CPU)".into()));
+    println!(
+        "  cpu:  {}",
+        std::env::var("KOGA_BENCH_CPU").unwrap_or_else(|_| "unknown (set KOGA_BENCH_CPU)".into())
+    );
     println!();
 
     let mut stats: Vec<Stats> = Vec::new();

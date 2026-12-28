@@ -66,10 +66,7 @@ impl Selection {
         let (start, end) = self.normalized();
         let mut out = String::new();
         let mut line = start.line;
-        loop {
-            let Some(row) = grid.line(line) else {
-                break;
-            };
+        while let Some(row) = grid.line(line) {
             let from = if line == start.line { start.col } else { 0 };
             let to = if line == end.line {
                 end.col.min(grid.cols().saturating_sub(1))
@@ -96,7 +93,7 @@ impl Selection {
                 break;
             }
             // Newline unless the next line is a wrapped continuation.
-            let next = line.add(1);
+            let next = line.offset(1);
             let wrapped = row.wrapped;
             if !wrapped {
                 out.push('\n');

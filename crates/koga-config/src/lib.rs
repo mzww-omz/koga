@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 /// file (even an empty one) is valid.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 pub struct Config {
     pub general: General,
     pub window: Window,
@@ -41,15 +42,11 @@ pub struct General {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum AmbiguousWidth {
+    #[default]
     Narrow,
     Wide,
-}
-
-impl Default for AmbiguousWidth {
-    fn default() -> Self {
-        AmbiguousWidth::Narrow
-    }
 }
 
 impl Default for General {
@@ -235,33 +232,19 @@ impl Default for Scrolling {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 pub struct Keyboard {
     /// Additional key bindings as "key=action" strings, e.g.
     /// "Ctrl+Shift+C=copy".
     pub bindings: Vec<String>,
 }
 
-impl Default for Keyboard {
-    fn default() -> Self {
-        Keyboard {
-            bindings: Vec::new(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 pub struct Mouse {
     /// Hide the mouse cursor while typing.
     pub hide_when_typing: bool,
-}
-
-impl Default for Mouse {
-    fn default() -> Self {
-        Mouse {
-            hide_when_typing: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -284,19 +267,11 @@ impl Default for Terminal {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 pub struct Shell {
     /// Shell program; empty = platform default ($SHELL / ComSpec).
     pub program: String,
     pub args: Vec<String>,
-}
-
-impl Default for Shell {
-    fn default() -> Self {
-        Shell {
-            program: String::new(),
-            args: Vec::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -327,16 +302,12 @@ pub struct Security {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+#[derive(Default)]
 pub enum Osc52Policy {
+    #[default]
     Deny,
     Write,
     ReadWrite,
-}
-
-impl Default for Osc52Policy {
-    fn default() -> Self {
-        Osc52Policy::Deny
-    }
 }
 
 impl Default for Security {
@@ -344,27 +315,6 @@ impl Default for Security {
         Security {
             osc52: Osc52Policy::Deny,
             allow_hyperlinks: true,
-        }
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Config {
-            general: General::default(),
-            window: Window::default(),
-            font: Font::default(),
-            colors: Colors::default(),
-            appearance: Appearance::default(),
-            background: Background::default(),
-            cursor: Cursor::default(),
-            scrolling: Scrolling::default(),
-            keyboard: Keyboard::default(),
-            mouse: Mouse::default(),
-            terminal: Terminal::default(),
-            shell: Shell::default(),
-            tabs: Tabs::default(),
-            security: Security::default(),
         }
     }
 }
@@ -404,7 +354,10 @@ impl Config {
             return PathBuf::from(dir).join("koga").join("koga.toml");
         }
         if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".config").join("koga").join("koga.toml");
+            return PathBuf::from(home)
+                .join(".config")
+                .join("koga")
+                .join("koga.toml");
         }
         PathBuf::from("koga.toml")
     }
@@ -427,13 +380,17 @@ impl Config {
             ));
         }
         if !(0.0..=1.0).contains(&self.window.opacity) {
-            return Err(ConfigError("window.opacity must be in 0.0..=1.0".to_string()));
+            return Err(ConfigError(
+                "window.opacity must be in 0.0..=1.0".to_string(),
+            ));
         }
         if self.font.size <= 0.0 || self.font.size > 512.0 {
             return Err(ConfigError("font.size must be in (0, 512]".to_string()));
         }
         if !(0.5..=4.0).contains(&self.font.line_height) {
-            return Err(ConfigError("font.line_height must be in 0.5..=4.0".to_string()));
+            return Err(ConfigError(
+                "font.line_height must be in 0.5..=4.0".to_string(),
+            ));
         }
         if !(0.0..=1.0).contains(&self.background.opacity) {
             return Err(ConfigError(
@@ -441,10 +398,14 @@ impl Config {
             ));
         }
         if self.background.blur_radius < 0.0 {
-            return Err(ConfigError("background.blur_radius must be >= 0".to_string()));
+            return Err(ConfigError(
+                "background.blur_radius must be >= 0".to_string(),
+            ));
         }
         if self.cursor.blink_interval_ms == 0 {
-            return Err(ConfigError("cursor.blink_interval_ms must be >= 1".to_string()));
+            return Err(ConfigError(
+                "cursor.blink_interval_ms must be >= 1".to_string(),
+            ));
         }
         if self.scrolling.history > 10_000_000 {
             return Err(ConfigError(
@@ -461,8 +422,9 @@ impl Config {
             ("background", &self.colors.background),
             ("cursor", &self.colors.cursor),
         ] {
-            parse_hex_color(c)
-                .ok_or_else(|| ConfigError(format!("colors.{name} is not a #rrggbb color: {c:?}")))?;
+            parse_hex_color(c).ok_or_else(|| {
+                ConfigError(format!("colors.{name} is not a #rrggbb color: {c:?}"))
+            })?;
         }
         Ok(())
     }

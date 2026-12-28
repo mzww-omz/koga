@@ -15,7 +15,9 @@ use crate::row::{Row, RowExtra};
 pub struct Line(pub isize);
 
 impl Line {
-    pub fn add(self, n: isize) -> Line {
+    /// Offset this line by `n`. Named `offset` to avoid confusion with
+    /// `std::ops::Add`.
+    pub fn offset(self, n: isize) -> Line {
         Line(self.0 + n)
     }
 }
@@ -54,6 +56,10 @@ impl LineRange {
 
     pub fn len(&self) -> usize {
         (self.end.0 - self.start.0 + 1).max(0) as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.end < self.start
     }
 }
 
@@ -216,8 +222,8 @@ impl Grid {
             // Rotate the region up by one via swaps; the blank inserted at
             // `start` bubbles down to `end`.
             for i in 0..(end.0 - start.0) {
-                let dst = self.phys(start.add(i));
-                let src = self.phys(start.add(i + 1));
+                let dst = self.phys(start.offset(i));
+                let src = self.phys(start.offset(i + 1));
                 self.screen.swap(dst, src);
             }
             let bottom_phys = self.phys(end);
@@ -239,11 +245,11 @@ impl Grid {
         }
         for _ in 0..n {
             let bottom_phys = self.phys(end);
-            std::mem::replace(&mut self.screen[bottom_phys], Row::new(self.cols));
+            let _discarded = std::mem::replace(&mut self.screen[bottom_phys], Row::new(self.cols));
 
             for i in (0..(end.0 - start.0)).rev() {
-                let dst = self.phys(start.add(i + 1));
-                let src = self.phys(start.add(i));
+                let dst = self.phys(start.offset(i + 1));
+                let src = self.phys(start.offset(i));
                 self.screen.swap(dst, src);
             }
             let top_phys = self.phys(start);
@@ -471,7 +477,7 @@ impl Grid {
         let keep = total.min(new_screen_lines);
         let hist_count = total - keep;
 
-        let mut new_history: VecDeque<Row> = physical[..hist_count].to_vec().into_iter().collect();
+        let mut new_history: VecDeque<Row> = physical[..hist_count].iter().cloned().collect();
         while new_history.len() > self.max_history {
             new_history.pop_front();
         }
@@ -528,9 +534,10 @@ impl Grid {
             .iter()
             .enumerate()
             .map(move |(i, r)| (Line(i as isize - hist), r))
-            .chain((0..screen_lines).map(move |i| {
-                (Line(i as isize), &screen[(zero + i) % screen_lines])
-            }))
+            .chain(
+                (0..screen_lines)
+                    .map(move |i| (Line(i as isize), &screen[(zero + i) % screen_lines])),
+            )
     }
 
     /// Clear the whole grid (both screen and history).
@@ -663,7 +670,11 @@ impl Row {
             }
 
             // Fix dangling spacers at row start.
-            if row_cells.first().map(|c| c.is_wide_spacer()).unwrap_or(false) {
+            if row_cells
+                .first()
+                .map(|c| c.is_wide_spacer())
+                .unwrap_or(false)
+            {
                 row_cells[0] = Cell::default();
             }
             // A wide char at the last position without its spacer.
@@ -899,9 +910,7 @@ mod tests {
             if text.contains('世') {
                 found += 1;
                 // Wide char occupies a full cell pair on this row.
-                let cols: Vec<_> = (0..row.len())
-                    .filter(|&i| row.cell(i).c == '世')
-                    .collect();
+                let cols: Vec<_> = (0..row.len()).filter(|&i| row.cell(i).c == '世').collect();
                 assert_eq!(cols.len(), 1, "wide char appears once per row");
                 let i = cols[0];
                 assert!(row.cell(i).is_wide_char());

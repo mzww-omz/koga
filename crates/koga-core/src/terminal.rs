@@ -9,9 +9,9 @@ use crate::cell::{Cell, Flags, UnderlineStyle};
 use crate::charset::Charsets;
 use crate::color::Color;
 use crate::cursor::{Cursor, CursorStyle, Pen};
-use crate::grid::{Column, Grid, Line, LineRange, Point};
+use crate::grid::{Grid, Line, LineRange, Point};
 use crate::mode::Modes;
-use crate::row::{LineMarker, Row};
+use crate::row::LineMarker;
 use crate::tabs::TabStops;
 use crate::unicode::{is_zero_width, WidthPolicy};
 
@@ -265,7 +265,7 @@ impl Terminal {
             self.cursor.point.line = self.grid().absolute_to_line(new_abs);
             self.cursor.point.col = new_col;
         } else {
-            self.cursor.point.line = self.cursor.point.line.add(outcome.cursor_line_delta);
+            self.cursor.point.line = self.cursor.point.line.offset(outcome.cursor_line_delta);
         }
 
         self.cols = cols;
@@ -294,7 +294,7 @@ impl Terminal {
             let region = self.scroll_region();
             let line = region
                 .start
-                .add(row as isize)
+                .offset(row as isize)
                 .min(region.end)
                 .max(region.start);
             (line, col.min(self.cols - 1))
@@ -318,7 +318,10 @@ impl Terminal {
         self.pending_wrap = false;
         let line = if self.modes.origin {
             let region = self.scroll_region();
-            region.start.add(row as isize).clamp(region.start, region.end)
+            region
+                .start
+                .offset(row as isize)
+                .clamp(region.start, region.end)
         } else {
             Line((row as isize).clamp(0, self.rows as isize - 1))
         };
@@ -329,7 +332,7 @@ impl Terminal {
     pub fn move_up(&mut self, n: usize) {
         self.pending_wrap = false;
         let region = self.scroll_region();
-        let min = if self.cursor.point.line >= region.start && self.modes.origin
+        let _min = if self.cursor.point.line >= region.start && self.modes.origin
             || self.cursor.point.line > region.start
         {
             region.start
@@ -401,7 +404,7 @@ impl Terminal {
             self.grid_mut().scroll_up(region.start, region.end, 1);
             self.damage_all();
         } else if self.cursor.point.line.0 < self.rows as isize - 1 {
-            self.cursor.point.line = self.cursor.point.line.add(1);
+            self.cursor.point.line = self.cursor.point.line.offset(1);
         }
         if self.modes.line_feed_new_line {
             self.cursor.point.col = 0;
@@ -417,7 +420,7 @@ impl Terminal {
             self.grid_mut().scroll_down(region.start, region.end, 1);
             self.damage_all();
         } else if self.cursor.point.line.0 > 0 {
-            self.cursor.point.line = self.cursor.point.line.add(-1);
+            self.cursor.point.line = self.cursor.point.line.offset(-1);
         }
         self.damage.cursor = true;
     }
@@ -570,7 +573,7 @@ impl Terminal {
             // line's last cell if it is wrapped, else ignore.
             let line = self.cursor.point.line;
             if line.0 > 0 {
-                let prev = line.add(-1);
+                let prev = line.offset(-1);
                 if self.grid().screen_line(prev).wrapped {
                     let last = self.cols - 1;
                     self.grid_mut().screen_line_mut(prev).push_extra(last, &[c]);
@@ -754,7 +757,11 @@ impl Terminal {
             1 => {
                 for line in 0..=point.line.0 {
                     let line = Line(line);
-                    let end = if line == point.line { point.col + 1 } else { cols };
+                    let end = if line == point.line {
+                        point.col + 1
+                    } else {
+                        cols
+                    };
                     self.erase_range(line, 0, end, bg, false);
                 }
             }
@@ -808,7 +815,11 @@ impl Terminal {
             1 => {
                 for l in 0..=point.line.0 {
                     let line = Line(l);
-                    let end = if line == point.line { point.col + 1 } else { cols };
+                    let end = if line == point.line {
+                        point.col + 1
+                    } else {
+                        cols
+                    };
                     self.erase_range(line, 0, end, bg, true);
                 }
             }
@@ -1073,9 +1084,7 @@ impl Terminal {
                 27 => self.cursor.pen.flags.remove(Flags::INVERSE),
                 28 => self.cursor.pen.flags.remove(Flags::HIDDEN),
                 29 => self.cursor.pen.flags.remove(Flags::STRIKETHROUGH),
-                30..=37 => {
-                    self.cursor.pen.fg = Color::Named((params[i] - 30) as u8)
-                }
+                30..=37 => self.cursor.pen.fg = Color::Named((params[i] - 30) as u8),
                 38 => {
                     if let Some((color, consumed)) = parse_extended_color(&params[i..]) {
                         self.cursor.pen.fg = color;
@@ -1083,9 +1092,7 @@ impl Terminal {
                     }
                 }
                 39 => self.cursor.pen.fg = Color::Foreground,
-                40..=47 => {
-                    self.cursor.pen.bg = Color::Named((params[i] - 40) as u8)
-                }
+                40..=47 => self.cursor.pen.bg = Color::Named((params[i] - 40) as u8),
                 48 => {
                     if let Some((color, consumed)) = parse_extended_color(&params[i..]) {
                         self.cursor.pen.bg = color;
@@ -1104,12 +1111,8 @@ impl Terminal {
                     self.cursor.pen.underline_color = Color::Foreground;
                     self.cursor.pen.flags.remove(Flags::UNDERLINE_COLOR);
                 }
-                90..=97 => {
-                    self.cursor.pen.fg = Color::Named((params[i] - 90 + 8) as u8)
-                }
-                100..=107 => {
-                    self.cursor.pen.bg = Color::Named((params[i] - 100 + 8) as u8)
-                }
+                90..=97 => self.cursor.pen.fg = Color::Named((params[i] - 90 + 8) as u8),
+                100..=107 => self.cursor.pen.bg = Color::Named((params[i] - 100 + 8) as u8),
                 _ => {}
             }
             i += 1;
@@ -1147,9 +1150,9 @@ impl Terminal {
                     let color = match mode {
                         5 => sub.get(1).map(|n| Color::Indexed(*n as u8)),
                         2 => match (sub.get(1), sub.get(2), sub.get(3)) {
-                            (Some(r), Some(g), Some(b)) => {
-                                Some(Color::Spec(crate::color::Rgb::new(*r as u8, *g as u8, *b as u8)))
-                            }
+                            (Some(r), Some(g), Some(b)) => Some(Color::Spec(
+                                crate::color::Rgb::new(*r as u8, *g as u8, *b as u8),
+                            )),
                             _ => None,
                         },
                         _ => None,
@@ -1173,10 +1176,7 @@ impl Terminal {
 
     /// DECSCA: set character protection attribute.
     pub fn set_protection(&mut self, protected: bool) {
-        self.cursor
-            .pen
-            .flags
-            .set(Flags::PROTECTED, protected);
+        self.cursor.pen.flags.set(Flags::PROTECTED, protected);
     }
 
     // -- misc ESC ------------------------------------------------------------------------
@@ -1374,19 +1374,12 @@ fn parse_extended_color(params: &[u16]) -> Option<(Color, usize)> {
             Some((Color::Indexed(n as u8), 2))
         }
         2 => {
-            // 38;2;r;g;b — also tolerates a color-space id slot (38;2;cs;r;g;b)
-            // when 5 elements are present, per ITU T.416 colon-less form.
-            if params.len() >= 6 {
-                let r = *params.get(2)? as u8;
-                let g = *params.get(3)? as u8;
-                let b = *params.get(4)? as u8;
-                Some((Color::Spec(crate::color::Rgb::new(r, g, b)), 4))
-            } else {
-                let r = *params.get(2)? as u8;
-                let g = *params.get(3)? as u8;
-                let b = *params.get(4)? as u8;
-                Some((Color::Spec(crate::color::Rgb::new(r, g, b)), 4))
-            }
+            // 38;2;r;g;b (semicolon form; the colon form with a
+            // color-space slot is handled via sgr_subparam).
+            let r = *params.get(2)? as u8;
+            let g = *params.get(3)? as u8;
+            let b = *params.get(4)? as u8;
+            Some((Color::Spec(crate::color::Rgb::new(r, g, b)), 4))
         }
         _ => None,
     }

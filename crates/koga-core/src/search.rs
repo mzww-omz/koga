@@ -49,7 +49,7 @@ fn logical_lines(grid: &Grid) -> Vec<LogicalLine> {
     let mut out: Vec<LogicalLine> = Vec::new();
     for (line, row) in grid.iter_all() {
         let prev_wrapped = grid
-            .line(line.add(-1))
+            .line(line.offset(-1))
             .map(|r| r.wrapped)
             .unwrap_or(false);
         let text = row.text();
@@ -76,10 +76,7 @@ fn logical_lines(grid: &Grid) -> Vec<LogicalLine> {
 fn cell_map(grid: &Grid, logical: &LogicalLine) -> Vec<(Line, usize)> {
     let mut cells = Vec::with_capacity(logical.text.len());
     let mut line = logical.start_line;
-    loop {
-        let Some(row) = grid.line(line) else {
-            break;
-        };
+    while let Some(row) = grid.line(line) {
         let has_extras = !row.extras().is_empty();
         let mut col = 0usize;
         while col < row.len() {
@@ -104,7 +101,7 @@ fn cell_map(grid: &Grid, logical: &LogicalLine) -> Vec<(Line, usize)> {
         if line == logical.end_line {
             break;
         }
-        line = line.add(1);
+        line = line.offset(1);
     }
     cells.truncate(logical.text.len());
     cells
@@ -153,10 +150,7 @@ pub fn find_all(grid: &Grid, needle: &str, case_insensitive: bool) -> Vec<Match>
         let cells = cell_map(grid, &logical);
         for (abs, end) in ranges {
             let start_cell = cells.get(abs).copied();
-            let end_cell = cells
-                .get(end.saturating_sub(1))
-                .copied()
-                .or(start_cell);
+            let end_cell = cells.get(end.saturating_sub(1)).copied().or(start_cell);
             if let (Some((sl, sc)), Some((el, ec))) = (start_cell, end_cell) {
                 results.push(Match {
                     start: Point::new(sl, sc),
@@ -169,12 +163,7 @@ pub fn find_all(grid: &Grid, needle: &str, case_insensitive: bool) -> Vec<Match>
 }
 
 /// Find the next match from `from`, in the given direction.
-pub fn find_next(
-    grid: &Grid,
-    needle: &str,
-    from: Point,
-    options: SearchOptions,
-) -> Option<Match> {
+pub fn find_next(grid: &Grid, needle: &str, from: Point, options: SearchOptions) -> Option<Match> {
     let matches = find_all(grid, needle, options.case_insensitive);
     match options.direction {
         Direction::Forward => matches.into_iter().find(|m| m.start >= from),

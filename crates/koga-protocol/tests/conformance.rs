@@ -302,7 +302,11 @@ fn dec_special_graphics_line_drawing() {
     let mut p = Processor::new();
     let mut t = Terminal::new(80, 24, 100);
     // Draw a box with DEC special graphics.
-    feed(&mut p, &mut t, "\x1b(0lqqqk\x1b(B\r\n\x1b(0x   x\x1b(B\r\n\x1b(0mqqqj\x1b(B");
+    feed(
+        &mut p,
+        &mut t,
+        "\x1b(0lqqqk\x1b(B\r\n\x1b(0x   x\x1b(B\r\n\x1b(0mqqqj\x1b(B",
+    );
     assert_eq!(screen_line(&t, 0), "┌───┐");
     assert_eq!(screen_line(&t, 1), "│   │");
     assert_eq!(screen_line(&t, 2), "└───┘");
@@ -340,7 +344,10 @@ fn da1_does_not_advertise_graphics() {
     let mut t = Terminal::new(80, 24, 100);
     feed(&mut p, &mut t, "\x1b[c");
     let resp = String::from_utf8(t.take_response()).unwrap();
-    assert!(!resp.contains(";4;"), "SIXEL must not be advertised: {resp}");
+    assert!(
+        !resp.contains(";4;"),
+        "SIXEL must not be advertised: {resp}"
+    );
 }
 
 #[test]
@@ -428,12 +435,16 @@ fn fuzz_structured_sequences_never_panic() {
                 0 => {
                     // Random CSI
                     seq.extend_from_slice(b"\x1b[");
-                    if rng.next() % 2 == 0 {
+                    if rng.next().is_multiple_of(2) {
                         seq.push(b'?');
                     }
                     for _ in 0..(rng.next() % 6) {
                         seq.push(b'0' + (rng.byte() % 10));
-                        seq.push(if rng.next() % 2 == 0 { b';' } else { b':' });
+                        seq.push(if rng.next().is_multiple_of(2) {
+                            b';'
+                        } else {
+                            b':'
+                        });
                     }
                     seq.push(finals[(rng.next() % finals.len() as u64) as usize]);
                 }

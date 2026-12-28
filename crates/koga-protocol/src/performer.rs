@@ -208,8 +208,10 @@ impl<'a> Performer<'a> {
             return;
         }
         if let Some(decoded) = base64_decode(data) {
-            self.events
-                .push(AppEvent::ClipboardWrite { selection, data: decoded });
+            self.events.push(AppEvent::ClipboardWrite {
+                selection,
+                data: decoded,
+            });
         }
     }
 
@@ -398,14 +400,14 @@ impl Perform for Performer<'_> {
 
     fn execute(&mut self, byte: u8) {
         match byte {
-            0x07 => self.term.bell(),                   // BEL
-            0x08 => self.term.backspace(),              // BS
-            0x09 => self.term.tab(),                    // HT
-            0x0A | 0x0B | 0x0C => self.term.linefeed(), // LF/VT/FF
-            0x0D => self.term.carriage_return(),        // CR
-            0x0E => self.term.charsets.lock_shift(1),   // SO -> G1
-            0x0F => self.term.charsets.lock_shift(0),   // SI -> G0
-            0x84 => self.term.linefeed(),               // IND
+            0x07 => self.term.bell(),                 // BEL
+            0x08 => self.term.backspace(),            // BS
+            0x09 => self.term.tab(),                  // HT
+            0x0A..=0x0C => self.term.linefeed(),      // LF/VT/FF
+            0x0D => self.term.carriage_return(),      // CR
+            0x0E => self.term.charsets.lock_shift(1), // SO -> G1
+            0x0F => self.term.charsets.lock_shift(0), // SI -> G0
+            0x84 => self.term.linefeed(),             // IND
             0x85 => {
                 // NEL
                 self.term.carriage_return();
@@ -415,7 +417,7 @@ impl Perform for Performer<'_> {
             0x8D => self.term.reverse_linefeed(),       // RI
             0x8E => self.term.charsets.single_shift(2), // SS2
             0x8F => self.term.charsets.single_shift(3), // SS3
-            _ => {} // CAN/SUB handled by parser; rest ignored
+            _ => {}                                     // CAN/SUB handled by parser; rest ignored
         }
     }
 
@@ -620,17 +622,17 @@ impl Perform for Performer<'_> {
             return;
         }
         match (intermediates, byte) {
-            ([], b'7') => self.term.save_cursor(),       // DECSC
-            ([], b'8') => self.term.restore_cursor(),    // DECRC
-            ([], b'D') => self.term.linefeed(),          // IND
-            ([], b'M') => self.term.reverse_linefeed(),  // RI
+            ([], b'7') => self.term.save_cursor(),      // DECSC
+            ([], b'8') => self.term.restore_cursor(),   // DECRC
+            ([], b'D') => self.term.linefeed(),         // IND
+            ([], b'M') => self.term.reverse_linefeed(), // RI
             ([], b'E') => {
                 // NEL
                 self.term.carriage_return();
                 self.term.linefeed();
             }
-            ([], b'H') => self.term.set_tabstop(),       // HTS
-            ([], b'c') => self.term.reset(),             // RIS
+            ([], b'H') => self.term.set_tabstop(), // HTS
+            ([], b'c') => self.term.reset(),       // RIS
             ([], b'=') => {
                 // DECKPAM
                 self.term.modes.keypad_application = true;
@@ -641,8 +643,8 @@ impl Perform for Performer<'_> {
             }
             ([], b'N') => self.term.charsets.single_shift(2), // SS2
             ([], b'O') => self.term.charsets.single_shift(3), // SS3
-            ([], b'\\') => {}                               // ST (handled by parser)
-            ([b'#'], b'8') => self.term.decaln(),        // DECALN
+            ([], b'\\') => {}                                 // ST (handled by parser)
+            ([b'#'], b'8') => self.term.decaln(),             // DECALN
             ([b'('], f) => self.designate(0, f),
             ([b')'], f) => self.designate(1, f),
             ([b'*'], f) => self.designate(2, f),
@@ -691,7 +693,7 @@ pub fn base64_decode(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     (0..hex.len())

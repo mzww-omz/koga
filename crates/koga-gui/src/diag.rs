@@ -39,3 +39,9 @@ macro_rules! diag {
         }
     };
 }
+
+/// Explicitly opt in to sensitive diagnostics for a disposable test session.
+pub(crate) fn trace_input() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("KOGA_TRACE_INPUT").as_deref() == Ok("1"))
+}

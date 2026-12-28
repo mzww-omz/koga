@@ -223,7 +223,11 @@ impl Tab {
 
     fn write_input(&mut self, bytes: &[u8]) {
         use std::io::Write;
-        let _ = self.pty_writer.write_all(bytes);
+        match self.pty_writer.write_all(bytes) {
+            Ok(()) if diag::trace_input() => eprintln!("tab={} TX {:02x?}", self.id, bytes),
+            Err(error) => eprintln!("PTY write failed: {error}"),
+            _ => {}
+        }
         let _ = self.pty_writer.flush();
     }
 }
@@ -604,6 +608,9 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         app.modifiers = m.state();
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
+                        if diag::trace_input() {
+                            eprintln!("key {event:?}");
+                        }
                         if event.state == winit::event::ElementState::Pressed {
                             app.on_key(&event);
                         }
@@ -941,6 +948,16 @@ impl App {
         }
         let tab = &mut self.tabs[idx];
         let events = tab.processor.feed(chunk, &mut tab.term);
+        if diag::trace_input() {
+            let point = tab.term.cursor().point;
+            eprintln!(
+                "tab={} RX {:02x?} cursor={:?} row={:?}",
+                tab.id,
+                chunk,
+                point,
+                tab.term.grid().screen_line(point.line).text()
+            );
+        }
         for ev in events {
             use koga_protocol::performer::AppEvent;
             match ev {
@@ -1494,6 +1511,9 @@ impl App {
     }
 
     fn on_ime(&mut self, ime: Ime) {
+        if diag::trace_input() {
+            eprintln!("ime {ime:?}");
+        }
         match ime {
             Ime::Enabled => {
                 self.ime_enabled = true;

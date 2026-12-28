@@ -10,8 +10,9 @@ your shell, your tools, and your workflow.
 > **Current status: v0.1.0-alpha.2+ (Phase III dev).** A working
 > graphical terminal: winit window, OpenGL renderer (Linux/Windows/BSD)
 > and Metal renderer (macOS), PTY integration, tabs, keyboard/mouse/IME
-> input, TOML config with hot reload, background images, and color emoji
-> (CBDT/CBLC: Noto Color Emoji, Segoe UI Emoji) — 264 tests pass. Verified on
+> input, TOML config with hot reload, background images, color emoji
+> (CBDT/CBLC: Noto Color Emoji, Segoe UI Emoji), and inline images
+> (SIXEL, Kitty graphics, iTerm2) — 300 tests pass. Verified on
 > Linux x86_64 under Xvfb+llvmpipe (software rendering) with real X11
 > key events: shells, vim, less, tmux, git all run and render
 > correctly. The Metal path is type-checked for both macOS targets but
@@ -134,7 +135,7 @@ p50/p95/p99:
 | erase_display(2) | ~9 µs |
 | Resize + reflow 100→60 cols | ~5 ms |
 | Search, 100k lines | ~123 ms (miss, fat LTO) / ~190 ms (hit) |
-| Release binary size | headless **1.17 MB** · GUI **4.00 MB** (target: ≤5 MB) |
+| Release binary size | headless **1.20 MB** · GUI **4.18 MB** (target: ≤5 MB) |
 
 These are koga-internal measurements, not comparisons against other
 terminals. No performance claim is made without measurement; GUI-side

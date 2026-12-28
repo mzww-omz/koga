@@ -589,6 +589,9 @@ fn spawn_tab(
     proxy: EventLoopProxy<UserEvent>,
 ) -> Result<Tab, String> {
     let mut term = Terminal::new(cols, rows, cfg.scrolling.history);
+    // The GUI build enables koga-protocol's `images` feature, so
+    // advertise SIXEL in DA1.
+    term.set_sixel_capable(true);
     term.set_reflow_on_resize(cfg.scrolling.reflow_on_resize);
     cfg.apply_colors(&mut term);
 

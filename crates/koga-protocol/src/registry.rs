@@ -1012,9 +1012,9 @@ pub static REGISTRY: &[Entry] = &[
         Osc,
         "iTerm2",
         "Inline images",
-        NotImplemented,
-        &[],
-        "Image protocols planned; not advertised"
+        Partial,
+        &["graphics::iterm2_inline_png", "graphics::iterm2_download_not_implemented"],
+        "inline=1 PNG/JPEG displayed; downloads (inline=0) not implemented; multipart and % sizes unsupported"
     ),
     // -- DCS ----------------------------------------------------------------------
     entry!(
@@ -1043,9 +1043,9 @@ pub static REGISTRY: &[Entry] = &[
         Dcs,
         "SIXEL spec",
         "SIXEL graphics",
-        NotImplemented,
-        &[],
-        "Payload consumed and discarded; DA1 does not advertise feature 4"
+        Partial,
+        &["graphics::sixel_end_to_end", "graphics::sixel_fragmented_delivery"],
+        "Raster attributes, color registers, repeats, bands displayed and advertised in DA1 (GUI builds); cursor does not advance past the image (v1); macros unsupported"
     ),
     entry!(
         "KITTY-GRAPHICS",
@@ -1053,9 +1053,9 @@ pub static REGISTRY: &[Entry] = &[
         Apc,
         "Kitty spec",
         "Kitty graphics protocol",
-        NotImplemented,
-        &[],
-        "APC consumed and discarded"
+        Partial,
+        &["graphics::kitty_raw_rgba_transmit_and_display", "graphics::kitty_chunked_transmission", "graphics::kitty_delete_all"],
+        "Direct transmission (PNG/RGB/RGBA), chunked, placement, delete all/visible/cursor, error responses; file/shared-memory mediums refused; unicode placeholders, animation, frames unsupported"
     ),
     entry!(
         "DA2",

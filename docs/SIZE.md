@@ -8,8 +8,8 @@ bundle not built here — no macOS host).
 
 | Build | Size | vs goal |
 |---|---|---|
-| Headless release (`--no-default-features`) | 1,166,008 B (1.11 MiB) | within 1–3 MB stretch goal |
-| **GUI release (default features)** | **4,002,384 B (3.82 MiB)** | below 5 MB primary; 2.4 KB over the 4,000,000 B stretch line (color emoji support added +49 KB) |
+| Headless release (`--no-default-features`) | 1,199,096 B (1.14 MiB) | within 1–3 MB stretch goal; +33 KB vs Phase III (SIXEL decoder + Kitty parser + image model; PNG decoder stays feature-gated out) |
+| **GUI release (default features)** | **4,180,512 B (3.99 MiB)** | below 5 MB primary; +178 KB vs Phase III final (inline image protocols: SIXEL decoder, Kitty parser, iTerm2, image model, scene layer) |
 | GUI debug | ~142 MiB | debug info dominates; not distributed |
 
 Dependency count (unique crates in `cargo tree -p koga-app --edges normal`):

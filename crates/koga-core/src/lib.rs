@@ -15,6 +15,7 @@ pub mod charset;
 pub mod color;
 pub mod cursor;
 pub mod grid;
+pub mod image;
 pub mod mode;
 pub mod row;
 pub mod search;

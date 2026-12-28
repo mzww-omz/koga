@@ -114,9 +114,20 @@ pub struct SceneImage {
     pub rgba: std::sync::Arc<Vec<u8>>,
 }
 
-/// One placed image draw command. Images are drawn after the clear
-/// color and before all `items` (background images sit behind the
-/// terminal content).
+/// Which layer an image draws on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ImageLayer {
+    /// Behind all terminal content (background images).
+    #[default]
+    Background,
+    /// Above text and glyphs (terminal-received inline images:
+    /// SIXEL / Kitty / iTerm2).
+    AboveText,
+}
+
+/// One placed image draw command. Background-layer images are drawn
+/// after the clear color and before all `items`; AboveText images are
+/// drawn after glyphs.
 #[derive(Clone, Debug)]
 pub struct PlacedImage {
     pub image: SceneImage,
@@ -125,6 +136,11 @@ pub struct PlacedImage {
     pub w: f32,
     pub h: f32,
     pub opacity: f32,
+    pub layer: ImageLayer,
+    /// UV rect in image pixels (u0, v0, u1, v1). Full image for
+    /// unclipped placements; sub-rect when clipped so the image crops
+    /// instead of squashing.
+    pub uv: [f32; 4],
 }
 
 /// A complete frame description.
@@ -478,6 +494,66 @@ pub fn build_scene(
         );
     }
 
+    // Pass 4b: terminal-received inline images (SIXEL/Kitty/iTerm2),
+    // drawn above text. Rectangles are clipped to the content area.
+    {
+        let scroll = view.scroll_offset as isize;
+        let content_x0 = pad_x;
+        let content_y0 = pad_y;
+        let content_x1 = pad_x + cols as f32 * cw;
+        let content_y1 = pad_y + rows as f32 * ch;
+        for rp in term.resolved_placements() {
+            let row_idx = rp.line.0 + scroll;
+            if row_idx < 0 || row_idx >= rows as isize {
+                continue;
+            }
+            let (w, h) = match rp.size {
+                koga_core::image::ImageSize::Cells { w, h } => (w as f32 * cw, h as f32 * ch),
+                koga_core::image::ImageSize::Pixels { w, h } => (w as f32, h as f32),
+                koga_core::image::ImageSize::Auto => {
+                    (rp.image.width as f32, rp.image.height as f32)
+                }
+            };
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            let x = content_x0 + rp.col as f32 * cw;
+            let y = content_y0 + row_idx as f32 * ch;
+            // Clip to the content area, adjusting UVs so the image
+            // crops instead of squashing.
+            let x0 = x.max(content_x0);
+            let y0 = y.max(content_y0);
+            let x1 = (x + w).min(content_x1);
+            let y1 = (y + h).min(content_y1);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let iw = rp.image.width as f32;
+            let ih = rp.image.height as f32;
+            let uv = [
+                (x0 - x) / w * iw,
+                (y0 - y) / h * ih,
+                (x1 - x) / w * iw,
+                (y1 - y) / h * ih,
+            ];
+            scene.images.push(PlacedImage {
+                image: SceneImage {
+                    id: rp.image.id,
+                    width: rp.image.width,
+                    height: rp.image.height,
+                    rgba: rp.image.rgba.clone(),
+                },
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+                opacity: 1.0,
+                layer: ImageLayer::AboveText,
+                uv,
+            });
+        }
+    }
+
     // Pass 5: IME composition (preedit drawn at cursor, underlined).
     if view.scroll_offset == 0 {
         if let Some(ime) = &view.ime {
@@ -516,6 +592,8 @@ fn place_background_image(
             w,
             h,
             opacity,
+            layer: ImageLayer::Background,
+            uv: [0.0, 0.0, img.width as f32, img.height as f32],
         });
     };
     match cfg.background_image_scaling {

@@ -6,11 +6,16 @@ in the protocol registry (`docs/PROTOCOLS.md`) and platform matrix
 
 ## Not implemented (user-visible), as of v0.1.0-alpha.2
 
-- **Graphics protocols**: SIXEL, Kitty graphics, iTerm2 inline images
-  are parsed-and-discarded; DA1 does not advertise them. The shared
-  image infrastructure (SceneImage/PlacedImage, GPU texture paths in
-  both backends) exists and is used for *background* images; placing
-  terminal-received images is the next step.
+- **Graphics protocols (partial, Phase IV)**: SIXEL, Kitty graphics
+  (direct transmission), and iTerm2 inline images are implemented and
+  verified on the Linux GUI (screenshots). Limits: SIXEL leaves the
+  cursor unchanged (cell metrics unknown to the protocol layer) and
+  supports no macros; Kitty refuses file/shared-memory transmission
+  media (security policy), and does not support unicode placeholders,
+  animation, or frames; iTerm2 downloads (inline=0) are not implemented.
+  Images are dropped on window resize (reflow invalidates line
+  anchors). Kitty delete by image/placement id matches koga-internal
+  ids, not the sender's ids (v1).
 - **DECSLRM/DECLRMM** left/right margins: not implemented; DECRQM
   answers "not recognized".
 - **Rectangular operations** (DECERA/DECFRA/DECCRA), ReGIS, Tektronix

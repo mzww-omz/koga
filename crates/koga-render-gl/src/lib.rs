@@ -338,9 +338,12 @@ impl GlRenderer {
 
         // -- background images: one draw call per placed image ----------
         // (after the clear, before all cell content; own borrow scope)
-        if !scene.images.is_empty() {
-            self.draw_images(scene);
-            draw_calls += scene.images.len();
+        if scene
+            .images
+            .iter()
+            .any(|p| p.layer == koga_render::ImageLayer::Background)
+        {
+            draw_calls += self.draw_images(scene, koga_render::ImageLayer::Background);
         }
 
         unsafe {
@@ -438,16 +441,27 @@ impl GlRenderer {
                 draw_calls += 1;
                 glyph_vertices += verts.len() / 8;
             }
+
             gl.bind_vertex_array(None);
+        }
+
+        // -- terminal inline images (above text) ----------------------
+        // Outside the `gl` borrow scope: draw_images needs &mut self.
+        if scene
+            .images
+            .iter()
+            .any(|p| p.layer == koga_render::ImageLayer::AboveText)
+        {
+            draw_calls += self.draw_images(scene, koga_render::ImageLayer::AboveText);
         }
         self.last_glyph_vertices = glyph_vertices;
         self.last_draw_calls = draw_calls;
     }
 
-    /// Draw all placed images (background). Uploads each image's texture
+    /// Draw placed images of one layer. Uploads each image's texture
     /// on first use or when its id changed; evicts textures not used by
     /// this frame so memory stays bounded by the current scene.
-    fn draw_images(&mut self, scene: &Scene) {
+    fn draw_images(&mut self, scene: &Scene, layer: koga_render::ImageLayer) -> usize {
         use koga_render::Rgba;
         // Evict textures not referenced by this frame.
         let used: std::collections::HashSet<u64> =
@@ -464,7 +478,8 @@ impl GlRenderer {
             }
         }
 
-        for placed in &scene.images {
+        let mut drawn = 0usize;
+        for placed in scene.images.iter().filter(|p| p.layer == layer) {
             let img = &placed.image;
             if !self.ensure_image_texture(img) {
                 continue;
@@ -482,10 +497,10 @@ impl GlRenderer {
                 placed.y,
                 placed.w,
                 placed.h,
-                0.0,
-                0.0,
-                img.width as f32,
-                img.height as f32,
+                placed.uv[0],
+                placed.uv[1],
+                placed.uv[2],
+                placed.uv[3],
                 color,
             );
             unsafe {
@@ -512,8 +527,10 @@ impl GlRenderer {
                     glow::STREAM_DRAW,
                 );
                 gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                drawn += 1;
             }
         }
+        drawn
     }
 
     /// Upload an image texture if not already cached for this id.

@@ -488,8 +488,12 @@ impl MetalRenderer {
         let mut draw_calls = 0usize;
 
         // -- background images: one draw call per placed image ----------
-        if !scene.images.is_empty() {
-            draw_calls += self.draw_images(&encoder, scene);
+        if scene
+            .images
+            .iter()
+            .any(|p| p.layer == koga_render::ImageLayer::Background)
+        {
+            draw_calls += self.draw_images(&encoder, scene, koga_render::ImageLayer::Background);
         }
 
         // -- rects: one batched draw call ------------------------------
@@ -569,6 +573,15 @@ impl MetalRenderer {
             glyph_vertices += verts.len() / GLYPH_VERTEX_FLOATS;
         }
 
+        // -- terminal inline images (above text) ----------------------
+        if scene
+            .images
+            .iter()
+            .any(|p| p.layer == koga_render::ImageLayer::AboveText)
+        {
+            draw_calls += self.draw_images(&encoder, scene, koga_render::ImageLayer::AboveText);
+        }
+
         encoder.endEncoding();
         command_buffer.presentDrawable(drawable);
         command_buffer.commit();
@@ -585,13 +598,14 @@ impl MetalRenderer {
         &mut self,
         encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
         scene: &Scene,
+        layer: koga_render::ImageLayer,
     ) -> usize {
         let used: std::collections::HashSet<u64> =
             scene.images.iter().map(|p| p.image.id).collect();
         self.image_textures.retain(|id, _| used.contains(id));
 
         let mut drawn = 0usize;
-        for placed in &scene.images {
+        for placed in scene.images.iter().filter(|p| p.layer == layer) {
             let img = &placed.image;
             if !self.ensure_image_texture(img) {
                 continue;
@@ -609,10 +623,10 @@ impl MetalRenderer {
                 placed.y,
                 placed.w,
                 placed.h,
-                0.0,
-                0.0,
-                img.width as f32,
-                img.height as f32,
+                placed.uv[0],
+                placed.uv[1],
+                placed.uv[2],
+                placed.uv[3],
                 color,
             );
             self.write_glyph_buffer(&verts);

@@ -102,6 +102,17 @@ pub struct Terminal {
     /// Max response bytes queued before old responses are dropped
     /// (bounds memory if the child never reads them).
     max_response: usize,
+    /// Terminal-received inline images (SIXEL/Kitty/iTerm2).
+    /// `pub(crate)` so the image module can implement Terminal methods.
+    pub(crate) images: Vec<crate::image::TerminalImage>,
+    pub(crate) placements: Vec<crate::image::ImagePlacement>,
+    pub(crate) next_image_id: u64,
+    pub(crate) next_placement_id: u64,
+    pub(crate) aggregate_image_bytes: usize,
+    /// Whether to advertise SIXEL in DA1. Set by the app when image
+    /// support is compiled in (the protocol feature gate lives in
+    /// koga-protocol, which core cannot see).
+    sixel_capable: bool,
 }
 
 impl Terminal {
@@ -133,6 +144,12 @@ impl Terminal {
             damage: Damage::new(rows),
             response: Vec::new(),
             max_response: 64 * 1024,
+            images: Vec::new(),
+            placements: Vec::new(),
+            next_image_id: 0,
+            next_placement_id: 0,
+            aggregate_image_bytes: 0,
+            sixel_capable: false,
         }
     }
 
@@ -154,6 +171,19 @@ impl Terminal {
     }
 
     #[inline]
+    /// Get a grid by kind (used by the image module).
+    pub(crate) fn grid_of(&self, kind: GridKind) -> &Grid {
+        match kind {
+            GridKind::Primary => &self.grid,
+            GridKind::Alternate => &self.alt_grid,
+        }
+    }
+
+    /// Mark the whole screen damaged (used by the image module).
+    pub(crate) fn mark_full_damage(&mut self) {
+        self.damage.full = true;
+    }
+
     pub fn grid(&self) -> &Grid {
         match self.active {
             GridKind::Primary => &self.grid,
@@ -270,6 +300,10 @@ impl Terminal {
 
         self.cols = cols;
         self.rows = rows;
+        // Image placements anchor to logical lines; reflow rewraps
+        // lines, so anchors would point at wrong content. v1 policy:
+        // drop placements on resize (documented in LIMITATIONS.md).
+        self.clear_images();
         self.tabs.resize(cols);
         self.scroll_region = None; // DECSTBM region does not survive resize
         self.pending_wrap = false;
@@ -1209,6 +1243,7 @@ impl Terminal {
 
     /// RIS: hard reset.
     pub fn reset(&mut self) {
+        self.clear_images();
         self.grid.reset();
         self.alt_grid.reset();
         self.active = GridKind::Primary;
@@ -1302,9 +1337,19 @@ impl Terminal {
     /// DA1: primary device attributes.
     pub fn send_da1(&mut self) {
         // VT220-class device. Feature codes advertised: 6 = selective
-        // erase, 22 = ANSI color. SIXEL (4) and other unimplemented
-        // features are deliberately NOT advertised.
-        self.queue_response(b"\x1b[?62;6;22c");
+        // erase, 22 = ANSI color, and 4 = SIXEL when image support is
+        // compiled in. Unimplemented features are never advertised.
+        if self.sixel_capable {
+            self.queue_response(b"\x1b[?62;4;6;22c");
+        } else {
+            self.queue_response(b"\x1b[?62;6;22c");
+        }
+    }
+
+    /// Set whether DA1 advertises SIXEL graphics (app-level capability
+    /// flag; see the `images` feature in koga-protocol).
+    pub fn set_sixel_capable(&mut self, capable: bool) {
+        self.sixel_capable = capable;
     }
 
     /// DA2: secondary device attributes.

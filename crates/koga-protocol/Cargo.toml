@@ -8,3 +8,11 @@ license.workspace = true
 [dependencies]
 koga-core = { path = "../koga-core" }
 vte.workspace = true
+
+# PNG/JPEG decoding for iTerm2 and Kitty image transmission. Optional:
+# only GUI builds enable `images`, so the headless binary does not pay
+# for a decoder. SIXEL decoding needs no decoder (pure CPU).
+image = { workspace = true, optional = true }
+
+[features]
+images = ["dep:image"]

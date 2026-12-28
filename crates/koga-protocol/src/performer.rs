@@ -32,23 +32,36 @@ pub enum AppEvent {
 const MAX_DCS_LEN: usize = 4 * 1024 * 1024;
 
 /// DCS handler selected by `hook`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DcsHandler {
-    /// Ignore payload (unsupported feature, e.g. SIXEL for now).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DcsHandler {
+    /// Ignore payload (unsupported feature).
+    #[default]
     Ignore,
+    /// SIXEL graphics: payload decoded at unhook.
+    Sixel,
     /// DECRQSS: payload is the requested sequence.
     DecRqss,
     /// XTGETTCAP: payload is hex-encoded capability names.
     XtGetTcapt,
 }
 
+/// Persistent DCS accumulation state. Lives in `Processor` (not the
+/// per-feed `Performer`) so DCS strings split across reads — SIXEL
+/// images, DECRQSS — accumulate correctly.
+#[derive(Default)]
+pub struct DcsState {
+    pub handler: DcsHandler,
+    pub buf: Vec<u8>,
+    /// Set when the buffer hit its cap (payload dropped at unhook).
+    pub overflow: bool,
+}
+
 /// Stateful performer. Created per `feed` call; persistent parser state
-/// lives in the `vte::Parser` owned by `Processor`.
+/// lives in the `vte::Parser` and `DcsState` owned by `Processor`.
 pub struct Performer<'a> {
     pub term: &'a mut Terminal,
     pub events: &'a mut Vec<AppEvent>,
-    dcs_handler: DcsHandler,
-    dcs_buf: Vec<u8>,
+    dcs: &'a mut DcsState,
     /// Last printed character, for REP (CSI b).
     last_char: Option<char>,
     /// modifyOtherKeys mode (xterm), accepted but limited.
@@ -58,12 +71,15 @@ pub struct Performer<'a> {
 }
 
 impl<'a> Performer<'a> {
-    pub fn new(term: &'a mut Terminal, events: &'a mut Vec<AppEvent>) -> Self {
+    pub fn new(
+        term: &'a mut Terminal,
+        events: &'a mut Vec<AppEvent>,
+        dcs: &'a mut DcsState,
+    ) -> Self {
         Performer {
             term,
             events,
-            dcs_handler: DcsHandler::Ignore,
-            dcs_buf: Vec::new(),
+            dcs,
             last_char: None,
             modify_other_keys: 0,
             kitty_keyboard_flags: 0,
@@ -98,6 +114,18 @@ impl<'a> Performer<'a> {
                 .unwrap_or_default()
         };
         match cmd.as_str() {
+            "1337" => {
+                // iTerm2 inline images. vte splits OSC params at ';',
+                // so rejoin everything after the command.
+                let joined = params[1..]
+                    .iter()
+                    .map(|p| String::from_utf8_lossy(p).into_owned())
+                    .collect::<Vec<_>>()
+                    .join(";");
+                if let Some(f) = crate::images::parse_iterm2(&joined) {
+                    f.handle(self.term);
+                }
+            }
             "0" => {
                 let s = arg(1);
                 self.term.set_icon_name(&s);
@@ -218,23 +246,61 @@ impl<'a> Performer<'a> {
     // -- DCS -----------------------------------------------------------------
 
     fn handle_dcs_hook(&mut self, intermediates: &[u8], action: char) {
-        self.dcs_buf.clear();
-        self.dcs_handler = match (intermediates, action) {
+        self.dcs.buf.clear();
+        self.dcs.overflow = false;
+        self.dcs.handler = match (intermediates, action) {
             (b"$", 'q') => DcsHandler::DecRqss,
             (b"+", 'q') => DcsHandler::XtGetTcapt,
-            // SIXEL and everything else: consume and ignore for now.
+            // DCS p1;p2;p3 q with no intermediates is SIXEL.
+            ([], 'q') => DcsHandler::Sixel,
             _ => DcsHandler::Ignore,
         };
     }
 
     fn handle_dcs_unhook(&mut self) {
-        let buf = std::mem::take(&mut self.dcs_buf);
-        match self.dcs_handler {
+        let buf = std::mem::take(&mut self.dcs.buf);
+        let overflow = self.dcs.overflow;
+        self.dcs.overflow = false;
+        match self.dcs.handler {
             DcsHandler::Ignore => {}
+            DcsHandler::Sixel => {
+                if !overflow {
+                    self.sixel(&buf);
+                }
+            }
             DcsHandler::DecRqss => self.dec_rqss(&buf),
             DcsHandler::XtGetTcapt => self.xt_get_tcap(&buf),
         }
-        self.dcs_handler = DcsHandler::Ignore;
+        self.dcs.handler = DcsHandler::Ignore;
+    }
+
+    /// SIXEL: decode the payload and place the image at the cursor.
+    /// Failures (malformed/oversized) are dropped silently — SIXEL has
+    /// no error response mechanism.
+    fn sixel(&mut self, buf: &[u8]) {
+        use crate::images::store_and_place;
+        use koga_core::image::ImageSize;
+        let Ok(img) = crate::sixel::SixelDecoder::decode(buf) else {
+            return;
+        };
+        let col = self.term.cursor().point.col;
+        store_and_place(
+            self.term,
+            crate::images::DecodedImage {
+                width: img.width,
+                height: img.height,
+                rgba: img.rgba,
+                col,
+                size: ImageSize::Pixels {
+                    w: img.width,
+                    h: img.height,
+                },
+                z: 0,
+                place: true,
+            },
+        );
+        // v1 cursor policy: leave the cursor unchanged (cell metrics are
+        // not known to the protocol layer). Documented in LIMITATIONS.md.
     }
 
     /// DECRQSS: respond `DCS 1 $ r <seq> ST` for recognized requests,
@@ -399,6 +465,11 @@ impl Perform for Performer<'_> {
     }
 
     fn execute(&mut self, byte: u8) {
+        if self.dcs.handler == DcsHandler::Sixel {
+            // Controls inside SIXEL data (some encoders emit CR/LF)
+            // must not move the cursor or ring the bell.
+            return;
+        }
         match byte {
             0x07 => self.term.bell(),                 // BEL
             0x08 => self.term.backspace(),            // BS
@@ -423,15 +494,17 @@ impl Perform for Performer<'_> {
 
     fn hook(&mut self, _params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if ignore {
-            self.dcs_handler = DcsHandler::Ignore;
+            self.dcs.handler = DcsHandler::Ignore;
             return;
         }
         self.handle_dcs_hook(intermediates, action);
     }
 
     fn put(&mut self, byte: u8) {
-        if self.dcs_buf.len() < MAX_DCS_LEN {
-            self.dcs_buf.push(byte);
+        if self.dcs.buf.len() < MAX_DCS_LEN {
+            self.dcs.buf.push(byte);
+        } else {
+            self.dcs.overflow = true;
         }
     }
 

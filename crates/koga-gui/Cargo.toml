@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 koga-core = { path = "../koga-core" }
-koga-protocol = { path = "../koga-protocol" }
+koga-protocol = { path = "../koga-protocol", features = ["images"] }
 koga-pty = { path = "../koga-pty" }
 koga-config = { path = "../koga-config" }
 koga-input = { path = "../koga-input" }

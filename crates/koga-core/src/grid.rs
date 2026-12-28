@@ -79,6 +79,11 @@ pub struct Grid {
     cols: usize,
     screen_lines: usize,
     max_history: usize,
+    /// Monotonic count of history lines evicted from the front.
+    /// Absolute line indices are relative to the oldest retained line,
+    /// so each eviction shifts them down by one; image placements use
+    /// this counter to re-anchor lazily.
+    pub evictions: u64,
     /// Scrollback, oldest first. `history[len-1]` is Line(-1).
     history: VecDeque<Row>,
     /// Ring buffer of visible lines; logical line `i` lives at
@@ -98,6 +103,7 @@ impl Grid {
             history: VecDeque::new(),
             screen: (0..screen_lines).map(|_| Row::new(cols)).collect(),
             zero: 0,
+            evictions: 0,
         }
     }
 
@@ -264,6 +270,7 @@ impl Grid {
         }
         if self.history.len() >= self.max_history {
             self.history.pop_front();
+            self.evictions = self.evictions.wrapping_add(1);
         }
         self.history.push_back(row);
     }

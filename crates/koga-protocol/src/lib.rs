@@ -7,10 +7,12 @@
 //! Split escape sequences and split UTF-8 across reads are handled by
 //! `vte`; [`Processor::feed`] can be called with arbitrarily chunked input.
 
+pub mod images;
 pub mod performer;
 pub mod registry;
+pub mod sixel;
 
-pub use performer::{AppEvent, Performer};
+pub use performer::{AppEvent, DcsState, Performer};
 
 use koga_core::terminal::Terminal;
 
@@ -22,6 +24,12 @@ pub const OSC_BUF_SIZE: usize = 256 * 1024;
 #[derive(Default)]
 pub struct Processor {
     parser: vte::Parser<OSC_BUF_SIZE>,
+    /// Extracts Kitty APC strings before they reach the parser.
+    apc: images::ApcScanner,
+    /// Chunked Kitty transfer state.
+    kitty: images::KittyState,
+    /// DCS accumulation (persists across feeds for split strings).
+    dcs: DcsState,
 }
 
 impl Processor {
@@ -31,11 +39,21 @@ impl Processor {
 
     /// Feed a chunk of PTY output. Returns app-level events produced by
     /// this chunk (clipboard requests, notifications).
+    ///
+    /// Kitty graphics APC strings are extracted by the scanner and
+    /// applied in order: each clean segment is parsed first, then the
+    /// APC that followed it, so image placements anchor to the cursor
+    /// position at the right point in the stream.
     pub fn feed(&mut self, bytes: &[u8], term: &mut Terminal) -> Vec<AppEvent> {
         let mut events = Vec::new();
-        {
-            let mut performer = Performer::new(term, &mut events);
-            self.parser.advance(&mut performer, bytes);
+        for (clean, apc) in self.apc.scan(bytes) {
+            if !clean.is_empty() {
+                let mut performer = Performer::new(term, &mut events, &mut self.dcs);
+                self.parser.advance(&mut performer, &clean);
+            }
+            if let Some(payload) = apc {
+                self.kitty.handle(term, &payload);
+            }
         }
         events
     }

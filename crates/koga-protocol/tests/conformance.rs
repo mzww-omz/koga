@@ -367,14 +367,36 @@ fn dsr_reports_actual_cursor() {
 }
 
 #[test]
-fn kitty_graphics_apc_is_ignored_not_acknowledged() {
+fn kitty_graphics_apc_no_false_success() {
+    // Implemented since Phase IV: a *valid* transmission stores the
+    // image and produces no response; an *invalid* one (missing
+    // dimensions for raw RGBA) gets an error, never a false success.
     let mut p = Processor::new();
     let mut t = Terminal::new(80, 24, 100);
-    // Kitty graphics transmission via APC; must be consumed silently and
-    // must NOT produce a success response (we do not implement it).
     feed(&mut p, &mut t, "\x1b_Ga=T,f=100,t=d;AAAA\x1b\\Z");
-    assert!(t.take_response().is_empty(), "no false success response");
+    let resp = t.take_response();
+    assert!(
+        !resp.windows(2).any(|w| w == b"OK"),
+        "never a false success: {:?}",
+        String::from_utf8_lossy(&resp)
+    );
     assert_eq!(screen_line(&t, 0), "Z");
+}
+
+#[test]
+fn kitty_unsupported_medium_refused() {
+    // File/shared-memory transmission must be refused, never read from
+    // the host filesystem.
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    feed(&mut p, &mut t, "\x1b_Ga=T,f=32,t=f;AAAA\x1b\\");
+    let resp = t.take_response();
+    assert!(
+        String::from_utf8_lossy(&resp).contains('E'),
+        "expected error response, got {:?}",
+        String::from_utf8_lossy(&resp)
+    );
+    assert_eq!(t.image_count(), 0);
 }
 
 // -- fuzz smoke ------------------------------------------------------------------

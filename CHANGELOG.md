@@ -5,6 +5,36 @@ project specification; dates are commit dates. The project has not yet
 reached v0.1.0-beta.1 — see [docs/LIMITATIONS.md](docs/LIMITATIONS.md)
 for why.
 
+## Unreleased (Phase IV development, after 29576b3)
+
+### Added
+
+- **Inline image protocols displayed in the GUI** (verified with
+  screenshots on Xvfb): SIXEL (DCS decoder: raster attributes, color
+  registers, repeats, bands; advertised in DA1), Kitty graphics
+  (APC pre-scanner, direct PNG/RGB/RGBA transmission, chunked
+  transfers, placement, delete, error responses; file/shared-memory
+  mediums refused by policy), iTerm2 OSC 1337 inline PNG/JPEG.
+- **Shared inline image model** (`koga-core::image`): image store with
+  resource limits (dim/bytes/count), cell- or pixel-sized placements
+  anchored to logical lines that scroll with content (lazy re-anchoring
+  via a history-eviction counter), alternate-screen separation,
+  deletion selectors with garbage collection, AboveText scene layer
+  with UV-correct clipping in both renderers.
+- **Persistent DCS state** in `Processor`: DCS strings split across
+  reads (SIXEL images, DECRQSS) now accumulate correctly — previously
+  the per-feed performer reset the accumulation buffer.
+
+### Changed
+
+- Protocol registry: 87 implemented / 18 partial / 3 not implemented
+  (SIXEL, KITTY-GRAPHICS, OSC-1337 moved from not-implemented to
+  partial with accurate limitation notes).
+- Binary sizes: GUI 4,002,384 → 4,180,512 B (+178 KB: image protocol
+  code and decode paths); headless 1,166,008 → 1,199,096 B (+33 KB:
+  SIXEL decoder, Kitty parser, image model — no PNG decoder, which
+  stays feature-gated to GUI builds).
+
 ## Unreleased (Phase III development, after 40aed89)
 
 ### Fixed

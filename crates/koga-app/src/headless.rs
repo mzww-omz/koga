@@ -75,7 +75,12 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
         cwd: opts.cwd.clone(),
         cols: opts.cols,
         rows: opts.rows,
-        env: Vec::new(),
+        env: config
+            .terminal
+            .env
+            .iter()
+            .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+            .collect(),
         term: config.terminal.term.clone(),
     };
     let mut session = PtySession::spawn(&spawn).map_err(|e| e.to_string())?;
@@ -335,5 +340,131 @@ mod tests {
         // Raw invalid UTF-8 and truncated escapes from the child.
         let outcome = run_sh("printf '\\033[31m'; printf '\\377\\376'; printf 'ok\\n'");
         assert!(outcome.screen.contains("ok"));
+    }
+}
+
+#[cfg(test)]
+mod real_app_tests {
+    //! Real-application validation (spec section 17). These tests skip
+    //! gracefully when the application or a compiled koga terminfo is not
+    //! available on the host.
+    use super::*;
+    use std::process::Command;
+
+    fn have(prog: &str) -> bool {
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("command -v {prog} >/dev/null 2>&1"))
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    /// Compile terminfo/koga.ti into a temp dir if tic is available.
+    fn terminfo_dir() -> Option<std::path::PathBuf> {
+        if !have("tic") {
+            return None;
+        }
+        let dir = std::env::temp_dir().join("koga-test-terminfo");
+        std::fs::create_dir_all(&dir).ok()?;
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../terminfo/koga.ti");
+        let status = Command::new("tic")
+            .args(["-x", "-o"])
+            .arg(&dir)
+            .arg(src)
+            .status()
+            .ok()?;
+        if status.success() {
+            Some(dir)
+        } else {
+            None
+        }
+    }
+
+    fn run_with_terminfo(script: &str, tdir: &std::path::Path) -> HeadlessOutcome {
+        let opts = HeadlessOptions {
+            command: Some(vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+            ]),
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            timeout: Duration::from_secs(20),
+            forward_stdin: false,
+        };
+        let mut config = Config::default();
+        config.terminal.env = vec![format!("TERMINFO={}", tdir.display())];
+        // SpawnOptions env is applied by the runner via config; the
+        // headless runner passes config env through SpawnOptions.
+        run(&opts, &config).expect("headless run")
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn vim_runs_with_koga_terminfo() {
+        if !have("vim") {
+            eprintln!("skipping: vim not installed");
+            return;
+        }
+        let Some(tdir) = terminfo_dir() else {
+            eprintln!("skipping: tic not available");
+            return;
+        };
+        let out = std::env::temp_dir().join("koga-vim-e2e.txt");
+        let script = format!(
+            "TERM=koga vim -u NONE -c 'normal! iHelloFromVim' -c 'write! {}' -c 'qa!' /dev/null; echo vim-rc=$?",
+            out.display()
+        );
+        let outcome = run_with_terminfo(&script, &tdir);
+        let written = std::fs::read_to_string(&out).unwrap_or_default();
+        assert!(
+            written.contains("HelloFromVim"),
+            "vim did not write expected content; screen:\n{}",
+            outcome.screen
+        );
+        assert!(outcome.screen.contains("vim-rc=0"), "screen:\n{}", outcome.screen);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tmux_runs_with_koga_terminfo() {
+        if !have("tmux") {
+            eprintln!("skipping: tmux not installed");
+            return;
+        }
+        let Some(tdir) = terminfo_dir() else {
+            eprintln!("skipping: tic not available");
+            return;
+        };
+        let script = "TERM=koga tmux new-session -d -s kogaTest -x 80 -y 24 'printf tmux-pane-ok; sleep 2'; sleep 1; tmux capture-pane -p -t kogaTest | head -1; tmux kill-server 2>/dev/null";
+        let outcome = run_with_terminfo(script, &tdir);
+        assert!(
+            outcome.screen.contains("tmux-pane-ok"),
+            "tmux pane content missing; screen:\n{}",
+            outcome.screen
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn less_runs_with_koga_terminfo() {
+        if !have("less") {
+            eprintln!("skipping: less not installed");
+            return;
+        }
+        let Some(tdir) = terminfo_dir() else {
+            eprintln!("skipping: tic not available");
+            return;
+        };
+        // less draws a status line and waits; feed 'q' via a pipe.
+        let script = "printf 'line1\\nline2\\nline3\\n' > /tmp/koga-less.txt; TERM=koga less -F /tmp/koga-less.txt < /dev/null; echo less-rc=$?";
+        let outcome = run_with_terminfo(script, &tdir);
+        assert!(
+            outcome.screen.contains("less-rc=0") || outcome.screen.contains("line1"),
+            "screen:\n{}",
+            outcome.screen
+        );
     }
 }

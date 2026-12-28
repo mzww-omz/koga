@@ -609,3 +609,80 @@ fn p0_mode_1048_cursor_only_no_grid_switch() {
     assert_eq!(t.cursor().point.col, 4);
     assert_eq!(screen_line(&t, 0), "primary");
 }
+
+// ---- Phase VII: SGR extended color dispatch (semicolon form) ----
+//
+// Regression: dispatch_sgr previously handed each semicolon-separated
+// parameter to sgr() separately, so 38;5;196 applied no color and set
+// BLINK from the "5", and 38;2;0;255;128 reset the pen via the "0".
+// Found by screenshot diff vs kitty (text-only comparisons cannot see
+// color bugs).
+
+fn pen_after(p: &mut Processor, t: &mut Terminal, s: &str) -> koga_core::cursor::Pen {
+    feed(p, t, s);
+    t.cursor().pen
+}
+
+#[test]
+fn sgr_38_5_semicolon_applies_indexed_fg() {
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    let pen = pen_after(&mut p, &mut t, "\x1b[38;5;196mX");
+    assert_eq!(pen.fg, koga_core::color::Color::Indexed(196));
+    assert!(!pen.flags.contains(Flags::BLINK), "5 must not set blink");
+    assert!(!pen.flags.contains(Flags::DIM));
+}
+
+#[test]
+fn sgr_48_5_semicolon_applies_indexed_bg() {
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    let pen = pen_after(&mut p, &mut t, "\x1b[48;5;21mX");
+    assert_eq!(pen.bg, koga_core::color::Color::Indexed(21));
+}
+
+#[test]
+fn sgr_38_2_semicolon_applies_truecolor_fg() {
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    let pen = pen_after(&mut p, &mut t, "\x1b[38;2;0;255;128mX");
+    assert_eq!(
+        pen.fg,
+        koga_core::color::Color::Spec(koga_core::color::Rgb::new(0, 255, 128))
+    );
+    // The "0" green component must not reset the pen.
+    assert!(!pen.flags.contains(Flags::DIM));
+    assert!(!pen.flags.contains(Flags::BOLD));
+}
+
+#[test]
+fn sgr_extended_color_followed_by_more_params() {
+    // 38;5;196;1 — extended color then bold in the same sequence.
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    let pen = pen_after(&mut p, &mut t, "\x1b[38;5;196;1mX");
+    assert_eq!(pen.fg, koga_core::color::Color::Indexed(196));
+    assert!(pen.flags.contains(Flags::BOLD));
+}
+
+#[test]
+fn sgr_colon_form_still_works() {
+    // Colon subparameters keep their existing meaning.
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    let pen = pen_after(&mut p, &mut t, "\x1b[4:3mX");
+    assert_eq!(pen.underline_style(), koga_core::cell::UnderlineStyle::Curly);
+    let pen = pen_after(&mut p, &mut t, "\x1b[0m\x1b[38:5:196mX");
+    assert_eq!(pen.fg, koga_core::color::Color::Indexed(196));
+}
+
+#[test]
+fn sgr_mixed_semicolon_and_colon() {
+    // 1;4:3;31 — bold, curly underline, red fg in one sequence.
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    let pen = pen_after(&mut p, &mut t, "\x1b[1;4:3;31mX");
+    assert!(pen.flags.contains(Flags::BOLD));
+    assert_eq!(pen.underline_style(), koga_core::cell::UnderlineStyle::Curly);
+    assert_eq!(pen.fg, koga_core::color::Color::Named(1));
+}

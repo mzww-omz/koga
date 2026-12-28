@@ -1189,17 +1189,41 @@ fn build_row_glyphs(
             continue;
         }
 
-        // Resolve face for the run's first char (per-char fallback is
-        // applied below for uncovered chars).
-        let first_char = text.chars().next().unwrap_or(' ');
-        let Some(base_face) = fs.resolve_char(first_char, bold, italic) else {
+        // Resolve a face per cluster and split the run into
+        // face-homogeneous sub-runs. Glyph IDs are font-specific, so
+        // each sub-run must be shaped with the same face it is
+        // rasterized with: shaping a mixed-script run with one face
+        // and rasterizing its glyph IDs with another renders .notdef
+        // boxes (found by screenshot diff — "AB中C" rendered 中 as a
+        // box because DejaVu shaped it as glyph 0 and WenQuanYi's
+        // glyph 0 was then drawn).
+        struct Cluster {
+            off: usize,
+            len: usize,
+            col: usize,
+            face: koga_text::FaceId,
+        }
+        let mut clusters: Vec<Cluster> = Vec::with_capacity(byte_to_col.len());
+        for (idx, (off, col)) in byte_to_col.iter().enumerate() {
+            let next_off = byte_to_col
+                .get(idx + 1)
+                .map(|(o, _)| *o)
+                .unwrap_or(text.len());
+            let ch_first = text[*off..next_off].chars().next().unwrap_or(' ');
+            let Some(face) = fs.resolve_char(ch_first, bold, italic) else {
+                continue;
+            };
+            clusters.push(Cluster {
+                off: *off,
+                len: next_off - *off,
+                col: *col,
+                face,
+            });
+        }
+        if clusters.is_empty() {
             col = run_end;
             continue;
-        };
-
-        // Shape the run with the base face; chars not covered by the
-        // base face are shaped separately with their fallback face.
-        let shaped = fs.shape(base_face, &text);
+        }
 
         // Foreground color for the run.
         let mut fg_color = cell.fg;
@@ -1228,59 +1252,68 @@ fn build_row_glyphs(
             }
         }
 
-        // Emit glyphs. Map each shaped glyph's cluster back to a cell.
+        // Emit glyphs sub-run by sub-run (consecutive clusters sharing
+        // a face), so shaping and rasterization always use the same
+        // font. Ligatures still form within a sub-run.
         let mut consumed_until_col = run_start;
-        for (i, sg) in shaped.iter().enumerate() {
-            let cluster = sg.cluster as usize;
-            // Find the cell for this cluster.
-            let cell_col = byte_to_col
-                .iter()
-                .rev()
-                .find(|(off, _)| *off <= cluster)
-                .map(|(_, c)| *c)
-                .unwrap_or(run_start);
-            if cell_col < consumed_until_col {
-                continue; // covered by a previous ligature glyph
+        let mut i = 0;
+        while i < clusters.len() {
+            let face = clusters[i].face;
+            let sub_start = i;
+            while i < clusters.len() && clusters[i].face == face {
+                i += 1;
             }
-            // Next cluster boundary = end of this glyph's source text.
-            let next_cluster = shaped
-                .get(i + 1)
-                .map(|n| n.cluster as usize)
-                .unwrap_or(text.len());
-            let glyph_text_end_col = byte_to_col
-                .iter()
-                .rev()
-                .find(|(off, _)| *off < next_cluster)
-                .map(|(_, c)| *c)
-                .unwrap_or(cell_col);
+            let sub_end = i; // exclusive
+            let byte_start = clusters[sub_start].off;
+            let byte_end = clusters[sub_end - 1].off + clusters[sub_end - 1].len;
+            let shaped = fs.shape(face, &text[byte_start..byte_end]);
 
-            // Resolve the face for this glyph's first char (fallback).
-            let ch_first = text[cluster..next_cluster.min(text.len())]
-                .chars()
-                .next()
-                .unwrap_or(' ');
-            let face_id = fs.resolve_char(ch_first, bold, italic).unwrap_or(base_face);
+            for (gi, sg) in shaped.iter().enumerate() {
+                let cluster = byte_start + sg.cluster as usize;
+                // Find the cell for this cluster.
+                let cell_col = byte_to_col
+                    .iter()
+                    .rev()
+                    .find(|(off, _)| *off <= cluster)
+                    .map(|(_, c)| *c)
+                    .unwrap_or(run_start);
+                if cell_col < consumed_until_col {
+                    continue; // covered by a previous ligature glyph
+                }
+                // Next cluster boundary = end of this glyph's source
+                // text (within the sub-run).
+                let next_cluster = shaped
+                    .get(gi + 1)
+                    .map(|n| byte_start + n.cluster as usize)
+                    .unwrap_or(byte_end);
+                let glyph_text_end_col = byte_to_col
+                    .iter()
+                    .rev()
+                    .find(|(off, _)| *off < next_cluster)
+                    .map(|(_, c)| *c)
+                    .unwrap_or(cell_col);
 
-            let Some(cached) = fs.rasterize(face_id, sg.glyph_id) else {
-                continue;
-            };
-            if cached.width == 0 || cached.height == 0 {
+                let Some(cached) = fs.rasterize(face, sg.glyph_id) else {
+                    continue;
+                };
+                if cached.width == 0 || cached.height == 0 {
+                    consumed_until_col = glyph_text_end_col.max(cell_col + 1);
+                    continue;
+                }
+                emit_glyph(
+                    scene,
+                    &cached,
+                    sg,
+                    cell_col,
+                    glyph_text_end_col,
+                    x_of(cell_col, pad_x, cw),
+                    y,
+                    baseline,
+                    cw,
+                    color,
+                );
                 consumed_until_col = glyph_text_end_col.max(cell_col + 1);
-                continue;
             }
-            emit_glyph(
-                scene,
-                &cached,
-                sg,
-                cell_col,
-                glyph_text_end_col,
-                x_of(cell_col, pad_x, cw),
-                y,
-                baseline,
-                cw,
-                color,
-            );
-            consumed_until_col = glyph_text_end_col.max(cell_col + 1);
         }
         col = run_end.max(consumed_until_col);
     }

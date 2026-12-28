@@ -352,8 +352,29 @@ impl FontSystem {
             }
         }
         if result.is_none() {
-            // Last resort: any installed font covering the char. Prefer
-            // monospace-ish families to keep grid alignment sane.
+            // Last resort, platform authority first: ask fontconfig
+            // for a font covering this char (the same per-char fallback
+            // kitty uses). fontdb's own iteration order picked arbitrary
+            // fonts — including bitmap-only ones whose glyphs rasterize
+            // to nothing (missing CJK glyphs vs kitty).
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if let Some(resolved) = fontconfig::resolve_char(c, bold, italic) {
+                if let Some(id) = self.load_face_file(
+                    &resolved.file,
+                    resolved.index,
+                    &resolved.family,
+                    &resolved.family,
+                    bold,
+                    italic,
+                ) {
+                    if self.face(id).glyph_index(c).is_some() {
+                        result = Some(id);
+                    }
+                }
+            }
+            // Fallback: any installed font covering the char, in
+            // fontdb's order (non-fontconfig platforms).
+            if result.is_none() {
             let query = Query {
                 families: &[Family::Monospace, Family::SansSerif, Family::Serif],
                 ..Query::default()
@@ -414,6 +435,7 @@ impl FontSystem {
                 }
             }
         }
+            }
         self.char_face.insert(key, result);
         result
     }

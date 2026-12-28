@@ -51,6 +51,16 @@ SCENARIOS = {
         ("restore-1048", CSI + b"?1048l"),
         ("print-P2", b"P2"),
     ],
+    # Emoji and wide-char cell widths (DSR after each print)
+    "emoji-width": [
+        ("print-A", b"A"),
+        ("print-grin", "\U0001F600".encode()),
+        ("print-zwj-woman-laptop", "\U0001F469\u200D\U0001F4BB".encode()),
+        ("print-flag-US", "\U0001F1FA\U0001F1F8".encode()),
+        ("print-cjk", "\u4E2D".encode()),
+        ("print-combining-e-acute", "e\u0301".encode()),
+        ("print-Z", b"Z"),
+    ],
     # Pending wrap: cursor report while pending, and CUB from pending
     "pending-wrap": [
         ("fill-row", b"a" * 80),

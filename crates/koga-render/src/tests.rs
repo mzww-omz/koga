@@ -510,7 +510,67 @@ fn procedural_coverage_set_matches_dispatch() {
         let mut out = Vec::new();
         assert!(crate::boxes::procedural_cell(c, 0, 0, 10, 19, Rgba::new(1.0,1.0,1.0,1.0), &mut out));
     }
-    for c in ['\u{256D}', '\u{2504}', '\u{2571}', '\u{2552}', '\u{2560}', '\u{257C}', 'A'] {
+    for c in ['\u{256D}', '\u{2504}', '\u{2571}', '\u{2552}', '\u{257C}', 'A'] {
         assert!(!crate::boxes::is_procedural(c), "{c:?} should fall back to font");
+    }
+}
+
+/// Quadrant codepoint→shape mapping must match the Unicode code chart
+/// (verified against unicodedata names). An earlier version had the
+/// U+2599–U+259F shapes permuted; caught by screenshot diff vs kitty.
+#[test]
+fn procedural_quadrant_mapping_matches_unicode() {
+    // (codepoint, expected quadrants as (UL,UR,LL,LR))
+    let cases: &[(char, (bool, bool, bool, bool))] = &[
+        ('\u{2596}', (false, false, true, false)),  // ▖ lower left
+        ('\u{2597}', (false, false, false, true)),  // ▗ lower right
+        ('\u{2598}', (true, false, false, false)),  // ▘ upper left
+        ('\u{2599}', (true, false, true, true)),    // ▙ UL+LL+LR
+        ('\u{259A}', (true, false, false, true)),   // ▚ UL+LR
+        ('\u{259B}', (true, true, true, false)),    // ▛ UL+UR+LL
+        ('\u{259C}', (true, true, false, true)),    // ▜ UL+UR+LR
+        ('\u{259D}', (false, true, false, false)),  // ▝ upper right
+        ('\u{259E}', (false, true, true, false)),   // ▞ UR+LL
+        ('\u{259F}', (false, true, true, true)),    // ▟ UR+LL+LR
+    ];
+    for (c, (eul, eur, ell, elr)) in cases {
+        let items = proc_rects(*c, 10, 19);
+        let rects = rects_of(&items);
+        // quadrant geometry at 10x19: left=5, right=5, upper=9, lower=10
+        let has = |qx: i32, qy: i32, qw: i32, qh: i32| {
+            rects.iter().any(|(x, y, w, h)| *x == qx && *y == qy && *w == qw && *h == qh)
+        };
+        let ul = has(0, 0, 5, 9);
+        let ur = has(5, 0, 5, 9);
+        let ll = has(0, 9, 5, 10);
+        let lr = has(5, 9, 5, 10);
+        assert_eq!(
+            (ul, ur, ll, lr),
+            (*eul, *eur, *ell, *elr),
+            "U+{:04X} quadrant shape wrong: got UL={ul} UR={ur} LL={ll} LR={lr}",
+            *c as u32
+        );
+    }
+}
+
+/// Half blocks must tile: upper+lower and left+right cover the cell
+/// exactly with no overlap or gap (an earlier version overlapped ▄ by
+/// one row).
+#[test]
+fn procedural_halves_tile_exactly() {
+    for (up, down) in [('\u{2580}', '\u{2584}'), ('\u{258C}', '\u{2590}')] {
+        let a = rects_of(&proc_rects(up, 10, 19));
+        let b = rects_of(&proc_rects(down, 10, 19));
+        assert_eq!(a.len(), 1, "half block is one rect");
+        assert_eq!(b.len(), 1, "half block is one rect");
+        let (ax, ay, aw, ah) = a[0];
+        let (bx, by, bw, bh) = b[0];
+        if up == '\u{2580}' {
+            assert_eq!(ay + ah, by, "upper/lower halves must meet");
+            assert_eq!(ah + bh, 19, "halves must cover the cell height");
+        } else {
+            assert_eq!(ax + aw, bx, "left/right halves must meet");
+            assert_eq!(aw + bw, 10, "halves must cover the cell width");
+        }
     }
 }

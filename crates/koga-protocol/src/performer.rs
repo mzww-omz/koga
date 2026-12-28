@@ -477,23 +477,44 @@ impl<'a, 'b> Performer<'a, 'b> {
     // -- SGR ---------------------------------------------------------------------
 
     fn dispatch_sgr(&mut self, params: &Params) {
-        // Walk parameters; colon subparameters go through sgr_subparam.
-        let mut any = false;
-        for sub in params.iter() {
-            any = true;
+        // vte yields one slice per semicolon-separated parameter, with
+        // colon subparameters inside a slice. Extended colors in the
+        // semicolon form span MULTIPLE slices (38;5;196 is three
+        // slices), so single-element slices must be reassembled into
+        // one run and handed to sgr() together — its extended-color
+        // parsing looks ahead within the slice. (Previously each slice
+        // was dispatched separately, so 38;5;196 set the BLINK flag
+        // from the "5" and applied no color, and 38;2;r;g;b reset the
+        // pen via the "0" component — found by screenshot diff.)
+        let slices: Vec<&[u16]> = params.iter().collect();
+        if slices.is_empty() {
+            // Empty SGR (CSI m) means reset.
+            self.term.sgr(&[0]);
+            return;
+        }
+        let mut i = 0;
+        while i < slices.len() {
+            let sub = slices[i];
             if sub.is_empty() {
                 self.term.sgr(&[0]);
+                i += 1;
                 continue;
             }
-            if sub.len() == 1 {
-                self.term.sgr(&[sub[0]]);
-            } else {
+            if sub.len() > 1 {
+                // Colon form: one logical parameter with subparams.
                 self.term.sgr_subparam(sub[0], &sub[1..]);
+                i += 1;
+                continue;
             }
-        }
-        // Empty SGR (CSI m) means reset.
-        if !any {
-            self.term.sgr(&[0]);
+            // Semicolon form: gather the run of single-element slices
+            // (up to the next colon-form or empty slice) and dispatch
+            // it as one parameter list.
+            let start = i;
+            while i < slices.len() && slices[i].len() == 1 {
+                i += 1;
+            }
+            let flat: Vec<u16> = slices[start..i].iter().map(|sl| sl[0]).collect();
+            self.term.sgr(&flat);
         }
     }
 

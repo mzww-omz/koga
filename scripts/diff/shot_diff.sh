@@ -28,7 +28,7 @@ source "$HERE/lib.sh"
 
 FIXTURE="$(readlink -f "$1")"
 NAME="$2"
-OUT="$(readlink -f "${3:-$DIFF_EVIDENCE/screenshots/$NAME}")"
+OUT="$(readlink -m "${3:-$DIFF_EVIDENCE/screenshots/$NAME}")"
 COLS=80
 ROWS=24
 mkdir -p "$OUT"
@@ -162,6 +162,10 @@ CMD=(python3 "$HERE/compare_img.py" "$OUT/kitty.png" "$OUT/koga.png"
     --cols "$COLS" --rows "$ROWS" --tolerance 24
     --outdir "$OUT" --diff-image "$OUT/diff.png")
 [ -n "${KOGA_CW:-}" ] && CMD+=(--koga-cell-w "$KOGA_CW" --koga-cell-h "$KOGA_CH")
+# Arbitration sidecar next to the fixture declares verified known-diffs
+# (reference disagreements where koga intentionally follows the spec).
+ARB="${FIXTURE%.bin}.arbitration.json"
+[ -f "$ARB" ] && CMD+=(--arbitration "$ARB") && cp "$ARB" "$OUT/arbitration.json"
 "${CMD[@]}" >"$OUT/img-diff.json"
 RC=$?
 
@@ -180,6 +184,9 @@ print(f"cell ref={d.get('cell_ref')} koga={d.get('cell_koga')} tolerance={d['tol
 print(f"pixels within tolerance: {d['pixels_within_tolerance_pct']}%")
 print(f"rasterization-only cells: {d.get('rasterization_cells', 0)}")
 print(f"semantic differences: {counts} (total cells: {total})")
+kd = d.get("known_diffs", [])
+if kd:
+    print(f"known-diffs (arbitrated): {len(kd)} cells — {d.get('arbitration_reason', '')}")
 if rc == 2:
     print("BLOCKED (comparator error)")
     sys.exit(2)

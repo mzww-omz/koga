@@ -124,10 +124,32 @@ def classify(ref_cell, koga_cell, tol):
     # Both cells have ink.
     if bg_delta > tol:
         return "wrong_background", bg_delta
-    ref_mean = ref_cell[ref_ink].mean(axis=0) if ref_ink.any() else ref_bg
-    koga_mean = koga_cell[koga_ink].mean(axis=0) if koga_ink.any() else koga_bg
-    color_delta = int(np.abs(ref_mean - koga_mean).max())
-    if color_delta > tol * 2:
+    # Intended ink color = per-channel 90th percentile of ink pixels
+    # (robust peak, approximating the glyph core). Comparing MEANS
+    # conflates antialiasing coverage with color and flags legitimate
+    # rasterizer differences (freetype-hinted vs fontdue-unhinted
+    # glyphs, different fallback fonts) as color defects; comparing
+    # peaks still catches real color bugs (e.g. ignored 38;5;N
+    # rendering default fg instead of the requested color).
+    ref_peak = np.percentile(ref_cell[ref_ink], 90, axis=0) if ref_ink.any() else ref_bg
+    koga_peak = np.percentile(koga_cell[koga_ink], 90, axis=0) if koga_ink.any() else koga_bg
+    color_delta = int(np.abs(ref_peak - koga_peak).max())
+    peak_tol = max(tol, 38)  # ~15% of full scale
+    if color_delta > peak_tol:
+        # Hue-aware arbitration: a real color defect changes the HUE
+        # (e.g. ignored 38;5;N renders default white instead of red).
+        # Same-hue intensity differences are gamma/hinting/coverage
+        # differences between rasterizers (freetype hints stems to full
+        # pixels; fontdue does not) — legitimate rasterization
+        # differences, not color defects.
+        r_max = max(float(ref_peak.max()), 1.0)
+        k_max = max(float(koga_peak.max()), 1.0)
+        if r_max >= 30 and k_max >= 30:
+            r_hue = ref_peak / r_max
+            k_hue = koga_peak / k_max
+            hue_delta = float(np.abs(r_hue - k_hue).max())
+            if hue_delta <= 0.25:
+                return "rasterization", round(color_delta, 1)
         return "wrong_color", color_delta
     rc = centroid(ref_ink)
     kc = centroid(koga_ink)
@@ -158,7 +180,22 @@ def main():
                     help="per-channel color tolerance for backgrounds")
     ap.add_argument("--outdir", default=None)
     ap.add_argument("--diff-image", default=None)
+    ap.add_argument("--arbitration", default=None,
+                    help="JSON file with known-diff cells to exclude: "
+                         '{"cells": [[row, col], ...], "reason": "..."}')
     args = ap.parse_args()
+
+    arbitrated = set()
+    arbitration_reason = ""
+    if args.arbitration:
+        try:
+            with open(args.arbitration) as f:
+                arb = json.load(f)
+            arbitrated = {tuple(cell) for cell in arb.get("cells", [])}
+            arbitration_reason = arb.get("reason", "")
+        except Exception as e:
+            print(f"BLOCKED: cannot read arbitration file: {e}", file=sys.stderr)
+            return 2
 
     ref = load_rgb(args.ref)
     koga = load_rgb(args.koga)
@@ -180,6 +217,7 @@ def main():
 
     counts = {}
     rasterization = 0
+    known_diffs = []
     details = []
     for r in range(args.rows):
         for c in range(args.cols):
@@ -189,6 +227,10 @@ def main():
                 continue
             if cls == "rasterization":
                 rasterization += 1
+                continue
+            if (r, c) in arbitrated:
+                known_diffs.append({"row": r, "col": c, "class": cls,
+                                    "magnitude": magnitude})
                 continue
             counts[cls] = counts.get(cls, 0) + 1
             details.append({"row": r, "col": c, "class": cls,
@@ -217,6 +259,8 @@ def main():
         "semantic_differences": counts,
         "total_semantic_cells": sum(counts.values()),
         "rasterization_cells": rasterization,
+        "known_diffs": known_diffs,
+        "arbitration_reason": arbitration_reason,
         "pixels_within_tolerance_pct": small,
         "details": details[:200],
     }

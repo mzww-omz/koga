@@ -50,8 +50,9 @@ pub fn is_procedural(c: char) -> bool {
         | '\u{2510}' | '\u{2513}' | '\u{2514}' | '\u{2517}' | '\u{2518}' | '\u{251B}'
         | '\u{251C}' | '\u{2523}' | '\u{2524}' | '\u{252B}' | '\u{252C}' | '\u{2533}'
         | '\u{2534}' | '\u{253B}' | '\u{253C}' | '\u{254B}'
-        // double lines and corners
+        // double lines, corners, tees and cross
         | '\u{2550}' | '\u{2551}' | '\u{2554}' | '\u{2557}' | '\u{255A}' | '\u{255D}'
+        | '\u{2560}' | '\u{2563}' | '\u{2566}' | '\u{2569}' | '\u{256C}'
         // half lines (uniform thickness)
         | '\u{2574}'..='\u{257B}'
         // all block elements and shades
@@ -225,20 +226,65 @@ pub fn procedural_cell(
         '\u{2557}' => double_corner(&ctx, t, false, true, color, out),             // ╗
         '\u{255A}' => double_corner(&ctx, t, true, false, color, out),             // ╚
         '\u{255D}' => double_corner(&ctx, t, false, false, color, out),            // ╝
+        // ---- double tees and cross ----
+        // Arm strokes attach flush to the through-band's edge; the arm
+        // band is centered on the cell like double_h/double_v.
+        '\u{2560}' => {
+            // ╠ U+D+R
+            double_v(&ctx, t, color, out);
+            let bx = x + (w - 3 * t) / 2;
+            let by = y + (h - 3 * t) / 2;
+            rect(out, bx + 3 * t, by, x + w - (bx + 3 * t), t, color);
+            rect(out, bx + 3 * t, by + 2 * t, x + w - (bx + 3 * t), t, color);
+        }
+        '\u{2563}' => {
+            // ╣ U+D+L
+            double_v(&ctx, t, color, out);
+            let bx = x + (w - 3 * t) / 2;
+            let by = y + (h - 3 * t) / 2;
+            rect(out, x, by, bx - x, t, color);
+            rect(out, x, by + 2 * t, bx - x, t, color);
+        }
+        '\u{2566}' => {
+            // ╦ L+R+D
+            double_h(&ctx, t, color, out);
+            let bx = x + (w - 3 * t) / 2;
+            let by = y + (h - 3 * t) / 2;
+            rect(out, bx, by + 3 * t, t, y + h - (by + 3 * t), color);
+            rect(out, bx + 2 * t, by + 3 * t, t, y + h - (by + 3 * t), color);
+        }
+        '\u{2569}' => {
+            // ╩ L+R+U
+            double_h(&ctx, t, color, out);
+            let bx = x + (w - 3 * t) / 2;
+            let by = y + (h - 3 * t) / 2;
+            rect(out, bx, y, t, by - y, color);
+            rect(out, bx + 2 * t, y, t, by - y, color);
+        }
+        '\u{256C}' => {
+            // ╬ all four
+            double_h(&ctx, t, color, out);
+            double_v(&ctx, t, color, out);
+        }
         // ---- block elements ----
-        '\u{2580}' => rect(out, x, y, w, (h + 1) / 2, color),                      // ▀ upper half
-        '\u{2584}' => rect(out, x, y + h / 2, w, h - h / 2, color),                // ▄ lower half
-        '\u{2588}' => rect(out, x, y, w, h, color),                                // █ full
-        '\u{258C}' => rect(out, x, y, (w + 1) / 2, h, color),                      // ▌ left half
-        '\u{2590}' => rect(out, x + w / 2, y, w - w / 2, h, color),                // ▐ right half
+        // Split conventions match the reference rendering (kitty with
+        // DejaVu Sans Mono at 10x19 cells), verified by screenshot diff:
+        // half blocks split upper/left = ceil, lower/right = floor;
+        // quadrants split upper/left = floor; eighth blocks use floor
+        // fractions. All choices tile seamlessly across cells.
+        '\u{2580}' => rect(out, x, y, w, h - h / 2, color),                   // ▀ upper half (ceil)
+        '\u{2584}' => rect(out, x, y + (h - h / 2), w, h / 2, color),         // ▄ lower half (floor)
+        '\u{2588}' => rect(out, x, y, w, h, color),                           // █ full
+        '\u{258C}' => rect(out, x, y, (w + 1) / 2, h, color),                 // ▌ left half (ceil)
+        '\u{2590}' => rect(out, x + (w + 1) / 2, y, w / 2, h, color),         // ▐ right half (floor)
         '\u{2581}'..='\u{2587}' => {
-            // ▁▂▃▄▅▆▇ lower n/8 blocks (n = 1..=7)
+            // ▁▂▃▄▅▆▇ lower n/8 blocks (n = 1..=7), floor fraction
             let n = c as i32 - 0x2580;
-            let hh = (h * n + 4) / 8;
+            let hh = h * n / 8;
             rect(out, x, y + h - hh, w, hh, color);
         }
         '\u{2594}' => {
-            let hh = (h + 4) / 8;
+            let hh = h / 8;
             rect(out, x, y, w, hh, color); // ▔ upper one eighth
         }
         '\u{2589}'..='\u{258B}' | '\u{258D}'..='\u{258F}' => {
@@ -251,35 +297,37 @@ pub fn procedural_cell(
                 '\u{258E}' => 2,
                 _ => 1,
             };
-            let ww = (w * n + 4) / 8;
+            let ww = w * n / 8;
             rect(out, x, y, ww, h, color);
         }
         '\u{2595}' => {
-            let ww = (w + 4) / 8;
+            let ww = w / 8;
             rect(out, x + w - ww, y, ww, h, color); // ▕ right one eighth
         }
         '\u{2596}'..='\u{259F}' => {
-            // quadrants; lw/rw and uh/lh are complementary so adjacent
-            // quadrant cells tile seamlessly
-            let lw = (w + 1) / 2;
-            let rw = w - lw;
-            let uh = (h + 1) / 2;
-            let lh = h - uh;
-            let ul = |out: &mut Vec<RenderItem>| rect(out, x, y, lw, uh, color);
-            let ur = |out: &mut Vec<RenderItem>| rect(out, x + lw, y, rw, uh, color);
-            let ll = |out: &mut Vec<RenderItem>| rect(out, x, y + uh, lw, lh, color);
-            let lr = |out: &mut Vec<RenderItem>| rect(out, x + lw, y + uh, rw, lh, color);
+            // Quadrants. Codepoint→shape mapping per the Unicode code
+            // chart (verified against unicodedata names and the
+            // reference rendering; an earlier version of this table had
+            // the 2599-259F shapes permuted).
+            let qw_l = w / 2;
+            let qw_r = w - qw_l;
+            let qh_u = h / 2;
+            let qh_d = h - qh_u;
+            let ul = |out: &mut Vec<RenderItem>| rect(out, x, y, qw_l, qh_u, color);
+            let ur = |out: &mut Vec<RenderItem>| rect(out, x + qw_l, y, qw_r, qh_u, color);
+            let ll = |out: &mut Vec<RenderItem>| rect(out, x, y + qh_u, qw_l, qh_d, color);
+            let lr = |out: &mut Vec<RenderItem>| rect(out, x + qw_l, y + qh_u, qw_r, qh_d, color);
             match c {
-                '\u{2596}' => ll(out),                   // ▖
-                '\u{2597}' => lr(out),                   // ▗
-                '\u{2598}' => ul(out),                   // ▘
-                '\u{2599}' => ur(out),                   // ▝
-                '\u{259A}' => { ul(out); lr(out); }      // ▚
-                '\u{259B}' => { ur(out); ll(out); }      // ▞
-                '\u{259C}' => { ul(out); ll(out); lr(out); } // ▙
-                '\u{259D}' => { ul(out); ur(out); ll(out); } // ▛
-                '\u{259E}' => { ul(out); ur(out); lr(out); } // ▜
-                _ => { ur(out); ll(out); lr(out); }      // ▟
+                '\u{2596}' => ll(out),                              // ▖ lower left
+                '\u{2597}' => lr(out),                              // ▗ lower right
+                '\u{2598}' => ul(out),                              // ▘ upper left
+                '\u{2599}' => { ul(out); ll(out); lr(out); }        // ▙ UL+LL+LR
+                '\u{259A}' => { ul(out); lr(out); }                 // ▚ UL+LR
+                '\u{259B}' => { ul(out); ur(out); ll(out); }        // ▛ UL+UR+LL
+                '\u{259C}' => { ul(out); ur(out); lr(out); }        // ▜ UL+UR+LR
+                '\u{259D}' => ur(out),                              // ▝ upper right
+                '\u{259E}' => { ur(out); ll(out); }                 // ▞ UR+LL
+                _ => { ur(out); ll(out); lr(out); }                  // ▟ UR+LL+LR
             }
         }
         '\u{2591}' => shade(&ctx, 0, color, out), // ░

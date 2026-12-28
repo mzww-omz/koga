@@ -69,6 +69,63 @@ pub fn resolve(family: &str, bold: bool, italic: bool) -> Option<ResolvedFont> {
     result
 }
 
+/// Resolve a font covering the character `c` through fontconfig's
+/// charset matching — the same per-character fallback kitty and other
+/// reference terminals use. Without this, koga's fontdb iteration
+/// picks fonts in arbitrary order (e.g. Unifont, whose CJK glyphs are
+/// bitmap-only and rasterize to nothing, or IPAGothic) instead of the
+/// system-configured fallback (found by screenshot diff vs kitty:
+/// missing CJK glyphs and wrong glyph shapes).
+pub fn resolve_char(c: char, bold: bool, italic: bool) -> Option<ResolvedFont> {
+    let key = (format!("U+{:04X}", c as u32), bold, italic);
+    if let Some(hit) = cache().lock().ok()?.get(&key) {
+        return hit.clone();
+    }
+    let result = resolve_char_uncached(c, bold, italic);
+    if let Ok(mut cache) = cache().lock() {
+        cache.insert(key, result.clone());
+    }
+    result
+}
+
+fn resolve_char_uncached(c: char, bold: bool, italic: bool) -> Option<ResolvedFont> {
+    // Prefer a monospace font covering the char; fontconfig falls back
+    // to any covering font when no monospace one exists.
+    let pattern = format!(
+        "monospace:charset={:x}:weight={}:slant={}",
+        c as u32,
+        if bold { 200 } else { 80 },
+        if italic { 100 } else { 0 }
+    );
+    let out = Command::new("fc-match")
+        .arg("-f")
+        .arg("%{family}\n%{file}\n%{index}\n")
+        .arg(&pattern)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let matched_family = lines.next()?.split(',').next()?.trim().to_string();
+    let file = PathBuf::from(lines.next()?.trim());
+    let index: u32 = lines.next()?.trim().parse().ok()?;
+    if matched_family.is_empty() || !file.is_file() {
+        return None;
+    }
+    // Verify the match actually covers the char (fontconfig charset
+    // matching is authoritative, but double-check before caching).
+    let data = std::fs::read(&file).ok()?;
+    let face = ttf_parser::Face::parse(&data, index).ok()?;
+    face.glyph_index(c)?;
+    Some(ResolvedFont {
+        family: matched_family,
+        file,
+        index,
+    })
+}
+
 fn resolve_uncached(family: &str, bold: bool, italic: bool) -> Option<ResolvedFont> {
     // fontconfig pattern weights: FC_WEIGHT_REGULAR=80, FC_WEIGHT_BOLD=200;
     // slants: FC_SLANT_ROMAN=0, FC_SLANT_ITALIC=100.

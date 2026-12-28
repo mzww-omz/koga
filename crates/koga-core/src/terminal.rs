@@ -1349,12 +1349,19 @@ impl Terminal {
                 if let Some(&mode) = sub.first() {
                     let color = match mode {
                         5 => sub.get(1).map(|n| Color::Indexed(*n as u8)),
-                        2 => match (sub.get(1), sub.get(2), sub.get(3)) {
-                            (Some(r), Some(g), Some(b)) => Some(Color::Spec(
-                                crate::color::Rgb::new(*r as u8, *g as u8, *b as u8),
-                            )),
-                            _ => None,
-                        },
+                        2 => {
+                            // 38:2:r:g:b (no color-space slot) or
+                            // 38:2:<space>:r:g:b (with slot, often
+                            // empty → vte delivers 0). Five or more
+                            // subparams means the slot is present.
+                            let off = if sub.len() >= 5 { 2 } else { 1 };
+                            match (sub.get(off), sub.get(off + 1), sub.get(off + 2)) {
+                                (Some(r), Some(g), Some(b)) => Some(Color::Spec(
+                                    crate::color::Rgb::new(*r as u8, *g as u8, *b as u8),
+                                )),
+                                _ => None,
+                            }
+                        }
                         _ => None,
                     };
                     if let Some(color) = color {

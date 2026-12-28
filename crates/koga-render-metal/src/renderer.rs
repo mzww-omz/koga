@@ -10,7 +10,7 @@ use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLCommandBuffer as _, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLClearColor, MTLCommandEncoder as _, MTLDevice,
     MTLDrawable, MTLLibrary as _, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRegion, MTLRenderCommandEncoder as _, MTLRenderPassDescriptor,
+    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSize,
     MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
     MTLVertexDescriptor, MTLVertexFormat, MTLVertexStepFunction, MTLViewport,
@@ -91,6 +91,16 @@ fragment float4 glyph_fragment(GlyphOut in [[stage_in]],
     float coverage = atlas.sample(s, in.uv).r;
     return float4(in.color.rgb, in.color.a * coverage);
 }
+
+// Images reuse the glyph vertex layout (pos + uv-in-pixels + color);
+// the fragment samples full RGBA and multiplies alpha by the vertex
+// color alpha, which carries the configured opacity.
+fragment float4 image_fragment(GlyphOut in [[stage_in]],
+                               texture2d<float> tex [[texture(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float4 t = tex.sample(s, in.uv);
+    return float4(t.rgb, t.a * in.color.a);
+}
 "#;
 
 /// Uniform block passed at vertex buffer index 1.
@@ -124,6 +134,7 @@ pub struct MetalRenderer {
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     rect_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     glyph_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    image_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     rect_buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     rect_capacity_vertices: usize,
     glyph_buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -132,6 +143,8 @@ pub struct MetalRenderer {
     atlas_textures: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
     /// Write counter of each uploaded page (re-upload on change).
     atlas_uploaded_writes: Vec<u64>,
+    /// Uploaded image textures keyed by SceneImage id.
+    image_textures: std::collections::HashMap<u64, Retained<ProtocolObject<dyn MTLTexture>>>,
     width: u32,
     height: u32,
     /// Stats for diagnostics.
@@ -166,6 +179,9 @@ impl MetalRenderer {
         let glyph_fs = library
             .newFunctionWithName(ns_string!("glyph_fragment"))
             .ok_or_else(|| MetalError("missing glyph_fragment function".into()))?;
+        let image_fs = library
+            .newFunctionWithName(ns_string!("image_fragment"))
+            .ok_or_else(|| MetalError("missing image_fragment function".into()))?;
 
         let rect_pipeline = Self::make_pipeline(
             &device,
@@ -181,6 +197,13 @@ impl MetalRenderer {
             Some(&glyph_fs),
             &Self::glyph_vertex_descriptor(),
         )?;
+        let image_pipeline = Self::make_pipeline(
+            &device,
+            pixel_format,
+            Some(&glyph_vs),
+            Some(&image_fs),
+            &Self::glyph_vertex_descriptor(),
+        )?;
 
         let rect_buffer = Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * RECT_VERTEX_FLOATS * 4)?;
         let glyph_buffer = Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * GLYPH_VERTEX_FLOATS * 4)?;
@@ -190,12 +213,14 @@ impl MetalRenderer {
             queue,
             rect_pipeline,
             glyph_pipeline,
+            image_pipeline,
             rect_buffer,
             rect_capacity_vertices: INITIAL_CAPACITY_VERTICES,
             glyph_buffer,
             glyph_capacity_vertices: INITIAL_CAPACITY_VERTICES,
             atlas_textures: Vec::new(),
             atlas_uploaded_writes: Vec::new(),
+            image_textures: std::collections::HashMap::new(),
             width: 1,
             height: 1,
             last_rect_vertices: 0,
@@ -393,6 +418,11 @@ impl MetalRenderer {
 
         let mut draw_calls = 0usize;
 
+        // -- background images: one draw call per placed image ----------
+        if !scene.images.is_empty() {
+            draw_calls += self.draw_images(&encoder, scene);
+        }
+
         // -- rects: one batched draw call ------------------------------
         if !rect_verts.is_empty() {
             self.write_rect_buffer(&rect_verts);
@@ -446,6 +476,122 @@ impl MetalRenderer {
 
         self.last_glyph_vertices = glyph_vertices;
         self.last_draw_calls = draw_calls;
+    }
+
+    /// Draw all placed images. Uploads each image's texture on first use;
+    /// evicts textures not referenced by this frame so GPU memory stays
+    /// bounded by the current scene.
+    fn draw_images(
+        &mut self,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        scene: &Scene,
+    ) -> usize {
+        let used: std::collections::HashSet<u64> =
+            scene.images.iter().map(|p| p.image.id).collect();
+        self.image_textures.retain(|id, _| used.contains(id));
+
+        let mut drawn = 0usize;
+        for placed in &scene.images {
+            let img = &placed.image;
+            if !self.ensure_image_texture(img) {
+                continue;
+            }
+            let Some(tex) = self.image_textures.get(&img.id).cloned() else {
+                continue;
+            };
+            // One quad; uv in image pixel coordinates, color alpha
+            // carries the opacity (white rgb).
+            let mut verts: Vec<f32> = Vec::with_capacity(48);
+            let color = koga_render::Rgba::new(1.0, 1.0, 1.0, placed.opacity);
+            push_glyph_verts(
+                &mut verts,
+                placed.x,
+                placed.y,
+                placed.w,
+                placed.h,
+                0.0,
+                0.0,
+                img.width as f32,
+                img.height as f32,
+                color,
+            );
+            self.write_glyph_buffer(&verts);
+            encoder.setRenderPipelineState(&self.image_pipeline);
+            // u_atlas_size must be the image size for this draw; the
+            // shared Uniforms block carries the atlas size, so images
+            // use a per-draw uniform update via setVertexBytes.
+            let uniforms = Uniforms {
+                screen_size: [self.width as f32, self.height as f32],
+                atlas_size: [img.width as f32, img.height as f32],
+            };
+            unsafe {
+                encoder.setVertexBytes_length_atIndex(
+                    NonNull::from(&uniforms).cast::<c_void>(),
+                    core::mem::size_of::<Uniforms>(),
+                    1,
+                );
+                encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
+                encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
+                encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 6);
+            }
+            drawn += 1;
+        }
+        // Restore the atlas-size uniforms for the glyph pass.
+        let uniforms = Uniforms {
+            screen_size: [self.width as f32, self.height as f32],
+            atlas_size: [koga_text::atlas::PAGE_SIZE as f32; 2],
+        };
+        unsafe {
+            encoder.setVertexBytes_length_atIndex(
+                NonNull::from(&uniforms).cast::<c_void>(),
+                core::mem::size_of::<Uniforms>(),
+                1,
+            );
+        }
+        drawn
+    }
+
+    /// Upload an image texture if not already cached for this id.
+    fn ensure_image_texture(&mut self, img: &koga_render::SceneImage) -> bool {
+        if self.image_textures.contains_key(&img.id) {
+            return true;
+        }
+        if img.rgba.len() != (img.width as usize) * (img.height as usize) * 4 {
+            return false;
+        }
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::RGBA8Unorm,
+                img.width as usize,
+                img.height as usize,
+                false,
+            )
+        };
+        desc.setStorageMode(MTLStorageMode::Shared);
+        desc.setUsage(MTLTextureUsage::ShaderRead);
+        let Some(tex) = self.device.newTextureWithDescriptor(&desc) else {
+            return false;
+        };
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: img.width as usize,
+                height: img.height as usize,
+                depth: 1,
+            },
+        };
+        // SAFETY: `img.rgba` is width*height*4 RGBA8 bytes that outlive
+        // this call; the region matches its dimensions exactly.
+        unsafe {
+            tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                region,
+                0,
+                NonNull::new(img.rgba.as_ptr() as *mut c_void).expect("rgba non-empty"),
+                (img.width as usize) * 4,
+            );
+        }
+        self.image_textures.insert(img.id, tex);
+        true
     }
 
     /// Copy rect vertices into the streaming buffer, growing it if needed.

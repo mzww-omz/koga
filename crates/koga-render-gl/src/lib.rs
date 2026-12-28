@@ -75,10 +75,26 @@ void main() {
 }
 "#;
 
+/// Image fragment shader: samples RGBA and multiplies alpha by the
+/// vertex color's alpha (which carries the configured opacity). The
+/// vertex shader is GLYPH_VS: uv arrives in image pixel coordinates and
+/// u_atlas_size carries the image dimensions.
+const IMAGE_FS: &str = r#"#version 330 core
+in vec2 v_uv;
+in vec4 v_color;
+uniform sampler2D u_atlas;
+out vec4 out_color;
+void main() {
+    vec4 t = texture(u_atlas, v_uv);
+    out_color = vec4(t.rgb, t.a * v_color.a);
+}
+"#;
+
 pub struct GlRenderer {
     gl: glow::Context,
     rect_program: glow::Program,
     glyph_program: glow::Program,
+    image_program: glow::Program,
     rect_vao: glow::VertexArray,
     rect_vbo: glow::Buffer,
     glyph_vao: glow::VertexArray,
@@ -87,10 +103,15 @@ pub struct GlRenderer {
     glyph_screen_uniform: glow::UniformLocation,
     glyph_atlas_size_uniform: glow::UniformLocation,
     glyph_atlas_uniform: glow::UniformLocation,
+    image_screen_uniform: glow::UniformLocation,
+    image_size_uniform: glow::UniformLocation,
+    image_tex_uniform: glow::UniformLocation,
     /// Uploaded atlas textures, indexed by page.
     atlas_textures: Vec<Option<glow::Texture>>,
     /// Write counter of each uploaded page (re-upload on change).
     atlas_uploaded_writes: Vec<u64>,
+    /// Uploaded image textures keyed by SceneImage id.
+    image_textures: std::collections::HashMap<u64, glow::Texture>,
     width: u32,
     height: u32,
     /// Stats for diagnostics.
@@ -122,6 +143,7 @@ impl GlRenderer {
     pub unsafe fn new(gl: glow::Context) -> Result<GlRenderer, GlError> {
         let rect_program = create_program(&gl, RECT_VS, RECT_FS)?;
         let glyph_program = create_program(&gl, GLYPH_VS, GLYPH_FS)?;
+        let image_program = create_program(&gl, GLYPH_VS, IMAGE_FS)?;
 
         let rect_vao = gl.create_vertex_array().map_err(|e| GlError(e.to_string()))?;
         let rect_vbo = gl.create_buffer().map_err(|e| GlError(e.to_string()))?;
@@ -158,6 +180,15 @@ impl GlRenderer {
         let glyph_atlas_uniform = gl
             .get_uniform_location(glyph_program, "u_atlas")
             .ok_or_else(|| GlError("u_atlas not found".into()))?;
+        let image_screen_uniform = gl
+            .get_uniform_location(image_program, "u_screen")
+            .ok_or_else(|| GlError("u_screen not found".into()))?;
+        let image_size_uniform = gl
+            .get_uniform_location(image_program, "u_atlas_size")
+            .ok_or_else(|| GlError("u_atlas_size not found".into()))?;
+        let image_tex_uniform = gl
+            .get_uniform_location(image_program, "u_atlas")
+            .ok_or_else(|| GlError("u_atlas not found".into()))?;
 
         gl.enable(glow::BLEND);
         gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
@@ -168,6 +199,7 @@ impl GlRenderer {
             gl,
             rect_program,
             glyph_program,
+            image_program,
             rect_vao,
             rect_vbo,
             glyph_vao,
@@ -176,8 +208,12 @@ impl GlRenderer {
             glyph_screen_uniform,
             glyph_atlas_size_uniform,
             glyph_atlas_uniform,
+            image_screen_uniform,
+            image_size_uniform,
+            image_tex_uniform,
             atlas_textures: Vec::new(),
             atlas_uploaded_writes: Vec::new(),
+            image_textures: std::collections::HashMap::new(),
             width: 1,
             height: 1,
             last_rect_vertices: 0,
@@ -242,6 +278,17 @@ impl GlRenderer {
             gl.clear_color(cc.r, cc.g, cc.b, cc.a);
             gl.clear(glow::COLOR_BUFFER_BIT);
             gl.viewport(0, 0, self.width as i32, self.height as i32);
+        }
+
+        // -- background images: one draw call per placed image ----------
+        // (after the clear, before all cell content; own borrow scope)
+        if !scene.images.is_empty() {
+            self.draw_images(scene);
+            draw_calls += scene.images.len();
+        }
+
+        unsafe {
+            let gl = &self.gl;
 
             // -- rects: one batched draw call --------------------------
             if !rect_verts.is_empty() {
@@ -298,6 +345,109 @@ impl GlRenderer {
         }
         self.last_glyph_vertices = glyph_vertices;
         self.last_draw_calls = draw_calls;
+    }
+
+    /// Draw all placed images (background). Uploads each image's texture
+    /// on first use or when its id changed; evicts textures not used by
+    /// this frame so memory stays bounded by the current scene.
+    fn draw_images(&mut self, scene: &Scene) {
+        use koga_render::Rgba;
+        // Evict textures not referenced by this frame.
+        let used: std::collections::HashSet<u64> =
+            scene.images.iter().map(|p| p.image.id).collect();
+        let stale: Vec<u64> = self
+            .image_textures
+            .keys()
+            .filter(|id| !used.contains(id))
+            .copied()
+            .collect();
+        for id in stale {
+            if let Some(tex) = self.image_textures.remove(&id) {
+                unsafe { self.gl.delete_texture(tex) };
+            }
+        }
+
+        for placed in &scene.images {
+            let img = &placed.image;
+            if !self.ensure_image_texture(img) {
+                continue;
+            }
+            let Some(tex) = self.image_textures.get(&img.id).copied() else {
+                continue;
+            };
+            // One quad per placed image; uv in image pixel coordinates,
+            // color alpha carries the opacity (white rgb).
+            let mut verts: Vec<f32> = Vec::with_capacity(48);
+            let color = Rgba::new(1.0, 1.0, 1.0, placed.opacity);
+            push_glyph(
+                &mut verts,
+                placed.x,
+                placed.y,
+                placed.w,
+                placed.h,
+                0.0,
+                0.0,
+                img.width as f32,
+                img.height as f32,
+                color,
+            );
+            unsafe {
+                let gl = &self.gl;
+                gl.use_program(Some(self.image_program));
+                gl.uniform_2_f32(
+                    Some(&self.image_screen_uniform),
+                    self.width as f32,
+                    self.height as f32,
+                );
+                gl.uniform_2_f32(
+                    Some(&self.image_size_uniform),
+                    img.width as f32,
+                    img.height as f32,
+                );
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.uniform_1_i32(Some(&self.image_tex_uniform), 0);
+                gl.bind_vertex_array(Some(self.glyph_vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.glyph_vbo));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, slice_as_bytes(&verts), glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLES, 0, 6);
+            }
+        }
+    }
+
+    /// Upload an image texture if not already cached for this id.
+    fn ensure_image_texture(&mut self, img: &koga_render::SceneImage) -> bool {
+        if self.image_textures.contains_key(&img.id) {
+            return true;
+        }
+        if img.rgba.len() != (img.width as usize) * (img.height as usize) * 4 {
+            return false;
+        }
+        unsafe {
+            let gl = &self.gl;
+            let Ok(tex) = gl.create_texture() else {
+                return false;
+            };
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA as i32,
+                img.width as i32,
+                img.height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                Some(&img.rgba),
+            );
+            self.image_textures.insert(img.id, tex);
+        }
+        true
     }
 
     /// Upload an atlas page if its generation changed. Returns false if
@@ -426,6 +576,10 @@ impl Drop for GlRenderer {
             let gl = &self.gl;
             gl.delete_program(self.rect_program);
             gl.delete_program(self.glyph_program);
+            gl.delete_program(self.image_program);
+            for (_, tex) in self.image_textures.drain() {
+                gl.delete_texture(tex);
+            }
             gl.delete_vertex_array(self.rect_vao);
             gl.delete_vertex_array(self.glyph_vao);
             gl.delete_buffer(self.rect_vbo);

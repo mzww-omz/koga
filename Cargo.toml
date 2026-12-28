@@ -38,6 +38,13 @@ glutin = { version = "0.31", default-features = false, features = ["egl", "glx",
 glutin-winit = "0.4"
 raw-window-handle = "0.5"
 arboard = { version = "3", default-features = false }
+# Image decoding for user background images and image protocols.
+# Justification: decoding arbitrary user-supplied PNG/JPEG (all color
+# types, bit depths, interlace, PNG filters, inflate) is untrusted-input
+# parsing with intricate math; a mature fuzzed decoder is the proven
+# choice over hand-rolling. Features are minimized to png+jpeg only
+# (no webp/avif/etc.) to bound binary size; measured in docs/SIZE.md.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [profile.release]
 lto = "thin"

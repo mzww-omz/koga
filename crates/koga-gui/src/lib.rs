@@ -197,6 +197,9 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     /// Config file path for hot reload (empty = disabled).
     config_path: std::path::PathBuf,
+    /// Decoded background image (None = disabled; zero runtime cost).
+    background_image: Option<koga_render::SceneImage>,
+    next_image_id: u64,
     /// cwd inherited by newly created tabs (the app's initial cwd;
     /// per-tab cwd tracking via OSC 7 is future work).
     spawn_cwd: Option<PathBuf>,
@@ -341,7 +344,11 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     let cols = ((size.width as f32 - pad_x * 2.0) / metrics.cell_width).max(2.0) as usize;
     let rows = ((size.height as f32 - pad_y * 2.0) / metrics.cell_height).max(1.0) as usize;
 
-    let render_cfg = make_render_config(cfg, scale_factor);
+    let mut render_cfg = make_render_config(cfg, scale_factor);
+    let background_image = load_background_image(cfg, scale_factor, 1);
+    if let Some(img) = &background_image {
+        render_cfg.background_image = Some(img.clone());
+    }
 
     // First tab: uses the CLI-provided command/cwd when present.
     let first_tab = spawn_tab(
@@ -381,6 +388,8 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         fs,
         render_cfg,
         config: cfg.clone(),
+        background_image,
+        next_image_id: 2,
         tabs: vec![first_tab],
         active: 0,
         next_tab_id: 2,
@@ -639,6 +648,94 @@ fn spawn_tab(
     })
 }
 
+/// Decode the configured background image once (startup / config
+/// reload — never per frame). Enforces decoded-size limits so a hostile
+/// or accidental huge image cannot exhaust memory; blur is applied here
+/// (three box passes approximate a Gaussian) when configured.
+fn load_background_image(
+    cfg: &Config,
+    scale: f64,
+    id: u64,
+) -> Option<koga_render::SceneImage> {
+    let path = cfg.background.image.trim();
+    if path.is_empty() {
+        return None;
+    }
+    const MAX_DIM: u32 = 4096;
+    const MAX_BYTES: usize = 64 * 1024 * 1024;
+    let img = match image::open(path) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("koga: background image '{path}' failed to decode: {e}");
+            return None;
+        }
+    };
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM {
+        eprintln!("koga: background image '{path}' rejected: dimensions {w}x{h} exceed limits");
+        return None;
+    }
+    let rgba = img.to_rgba8().into_raw();
+    if rgba.len() > MAX_BYTES {
+        eprintln!("koga: background image '{path}' rejected: decoded size too large");
+        return None;
+    }
+    let mut pixels = rgba;
+    let radius = cfg.background.blur_radius * scale as f32;
+    if radius >= 1.0 {
+        box_blur_rgba(&mut pixels, w as usize, h as usize, radius);
+    }
+    Some(koga_render::SceneImage {
+        id,
+        width: w,
+        height: h,
+        rgba: std::sync::Arc::new(pixels),
+    })
+}
+
+/// Separable box blur, three passes (approximates a Gaussian blur).
+/// Runs once at decode time, never per frame.
+fn box_blur_rgba(pixels: &mut [u8], w: usize, h: usize, radius: f32) {
+    let r = (radius.round() as usize).max(1).min(64);
+    for _ in 0..3 {
+        box_blur_pass(pixels, w, h, r, true);
+        box_blur_pass(pixels, w, h, r, false);
+    }
+}
+
+fn box_blur_pass(pixels: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
+    let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+    let mut tmp = vec![0u8; inner * 4];
+    for o in 0..outer {
+        // Gather one row/column into tmp.
+        for i in 0..inner {
+            let idx = if horizontal { (o * w + i) * 4 } else { (i * w + o) * 4 };
+            tmp[i * 4..i * 4 + 4].copy_from_slice(&pixels[idx..idx + 4]);
+        }
+        // Sliding-window average per channel.
+        let mut acc = [0u32; 4];
+        for i in 0..inner {
+            let add = i + r;
+            if add < inner {
+                for c in 0..4 {
+                    acc[c] += tmp[add * 4 + c] as u32;
+                }
+            }
+            if i > r {
+                let sub = i - r - 1;
+                for c in 0..4 {
+                    acc[c] -= tmp[sub * 4 + c] as u32;
+                }
+            }
+            let count = (i + r).min(inner - 1) - i.saturating_sub(r) + 1;
+            let idx = if horizontal { (o * w + i) * 4 } else { (i * w + o) * 4 };
+            for c in 0..4 {
+                pixels[idx + c] = (acc[c] / count as u32) as u8;
+            }
+        }
+    }
+}
+
 fn make_render_config(cfg: &Config, scale: f64) -> RenderConfig {
     let hex = |s: &str| koga_config::parse_hex_color(s).unwrap_or(koga_core::color::Rgb::new(0, 0, 0));
     let mut palette = koga_core::color::DEFAULT_PALETTE;
@@ -685,6 +782,26 @@ fn make_render_config(cfg: &Config, scale: f64) -> RenderConfig {
         cursor_style,
         cursor_blinking: cfg.cursor.blinking,
         background_opacity: cfg.window.opacity,
+        background_image: None, // attached by the caller after decode
+        background_image_opacity: cfg.background.opacity,
+        background_image_scaling: match cfg.background.scaling.as_str() {
+            "contain" => koga_render::ImageScaling::Contain,
+            "stretch" => koga_render::ImageScaling::Stretch,
+            "center" => koga_render::ImageScaling::Center,
+            "tile" => koga_render::ImageScaling::Tile,
+            _ => koga_render::ImageScaling::Cover,
+        },
+        background_image_position: match cfg.background.position.as_str() {
+            "top" => koga_render::ImagePosition::Top,
+            "bottom" => koga_render::ImagePosition::Bottom,
+            "left" => koga_render::ImagePosition::Left,
+            "right" => koga_render::ImagePosition::Right,
+            "top-left" => koga_render::ImagePosition::TopLeft,
+            "top-right" => koga_render::ImagePosition::TopRight,
+            "bottom-left" => koga_render::ImagePosition::BottomLeft,
+            "bottom-right" => koga_render::ImagePosition::BottomRight,
+            _ => koga_render::ImagePosition::Center,
+        },
     }
 }
 
@@ -872,6 +989,14 @@ impl App {
                     self.base_px_size = px;
                 }
                 self.render_cfg = make_render_config(&self.config, scale);
+                // Re-decode the background image if the path changed
+                // (decode happens here, never per frame).
+                let new_image = load_background_image(&self.config, scale, self.next_image_id);
+                if new_image.is_some() || self.config.background.image != "" {
+                    self.next_image_id += 1;
+                }
+                self.background_image = new_image;
+                self.render_cfg.background_image = self.background_image.clone();
                 for tab in &mut self.tabs {
                     self.config.apply_colors(&mut tab.term);
                     tab.dirty = true;

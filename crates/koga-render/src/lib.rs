@@ -87,10 +87,37 @@ pub enum RenderItem {
     },
 }
 
+/// A decoded RGBA image shared into the scene. Cloning is cheap (Arc);
+/// renderers upload it to a GPU texture keyed by `id` and re-upload
+/// when the id changes.
+#[derive(Clone, Debug)]
+pub struct SceneImage {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    /// RGBA8 pixels, row-major, width*height*4 bytes.
+    pub rgba: std::sync::Arc<Vec<u8>>,
+}
+
+/// One placed image draw command. Images are drawn after the clear
+/// color and before all `items` (background images sit behind the
+/// terminal content).
+#[derive(Clone, Debug)]
+pub struct PlacedImage {
+    pub image: SceneImage,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub opacity: f32,
+}
+
 /// A complete frame description.
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub clear_color: Rgba,
+    /// Background images, drawn first (behind everything else).
+    pub images: Vec<PlacedImage>,
     pub items: Vec<RenderItem>,
     pub width_px: u32,
     pub height_px: u32,
@@ -131,6 +158,42 @@ pub struct RenderConfig {
     pub cursor_blinking: bool,
     /// Background opacity multiplier for the clear color.
     pub background_opacity: f32,
+    /// Decoded background image (None = disabled, zero runtime cost).
+    pub background_image: Option<SceneImage>,
+    pub background_image_opacity: f32,
+    pub background_image_scaling: ImageScaling,
+    pub background_image_position: ImagePosition,
+}
+
+/// How a background image is scaled to the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ImageScaling {
+    /// Scale to cover the window, preserving aspect ratio (crops).
+    #[default]
+    Cover,
+    /// Scale to fit inside the window, preserving aspect ratio.
+    Contain,
+    /// Scale independently on each axis (distorts).
+    Stretch,
+    /// No scaling; placed at the configured position.
+    Center,
+    /// Repeat at native size across the window.
+    Tile,
+}
+
+/// Where a non-covering background image is anchored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ImagePosition {
+    #[default]
+    Center,
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 impl Default for RenderConfig {
@@ -149,6 +212,10 @@ impl Default for RenderConfig {
             cursor_style: CursorStyle::Block,
             cursor_blinking: true,
             background_opacity: 1.0,
+            background_image: None,
+            background_image_opacity: 1.0,
+            background_image_scaling: ImageScaling::Cover,
+            background_image_position: ImagePosition::Center,
         }
     }
 }
@@ -255,10 +322,17 @@ pub fn build_scene(
 
     let mut scene = Scene {
         clear_color: Rgba::from_rgb(term.colors.background(), cfg.background_opacity),
+        images: Vec::new(),
         items: Vec::with_capacity(cols * rows / 2),
         width_px,
         height_px,
     };
+
+    // Background image(s): decoded once by the app, placed here per
+    // frame (placement math only; no decoding or filtering per frame).
+    if let Some(img) = &cfg.background_image {
+        place_background_image(&mut scene, cfg, img, width_px as f32, height_px as f32);
+    }
 
     // Tab bar is drawn first (bottom of the z-order); terminal content
     // never overlaps its area because of the pad_y shift above.
@@ -399,6 +473,86 @@ pub fn build_scene(
     }
 
     scene
+}
+
+/// Compute the placed quads for the configured background image.
+/// Pure placement math over the already-decoded pixels.
+fn place_background_image(
+    scene: &mut Scene,
+    cfg: &RenderConfig,
+    img: &SceneImage,
+    win_w: f32,
+    win_h: f32,
+) {
+    let iw = img.width as f32;
+    let ih = img.height as f32;
+    if iw <= 0.0 || ih <= 0.0 || win_w <= 0.0 || win_h <= 0.0 {
+        return;
+    }
+    let opacity = cfg.background_image_opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 {
+        return;
+    }
+    let push = |scene: &mut Scene, x: f32, y: f32, w: f32, h: f32| {
+        scene.images.push(PlacedImage {
+            image: img.clone(),
+            x,
+            y,
+            w,
+            h,
+            opacity,
+        });
+    };
+    match cfg.background_image_scaling {
+        ImageScaling::Stretch => push(scene, 0.0, 0.0, win_w, win_h),
+        ImageScaling::Cover | ImageScaling::Contain => {
+            let scale = if cfg.background_image_scaling == ImageScaling::Cover {
+                (win_w / iw).max(win_h / ih)
+            } else {
+                (win_w / iw).min(win_h / ih)
+            };
+            let (w, h) = (iw * scale, ih * scale);
+            let (x, y) = anchor_offset(cfg.background_image_position, win_w, win_h, w, h);
+            push(scene, x, y, w, h);
+        }
+        ImageScaling::Center => {
+            let (x, y) = anchor_offset(cfg.background_image_position, win_w, win_h, iw, ih);
+            push(scene, x, y, iw, ih);
+        }
+        ImageScaling::Tile => {
+            let mut y = 0.0;
+            while y < win_h {
+                let mut x = 0.0;
+                while x < win_w {
+                    push(scene, x, y, iw.min(win_w - x), ih.min(win_h - y));
+                    x += iw;
+                }
+                y += ih;
+            }
+        }
+    }
+}
+
+/// Top-left offset for an anchored image of size (w, h) in a window of
+/// size (win_w, win_h).
+fn anchor_offset(
+    pos: ImagePosition,
+    win_w: f32,
+    win_h: f32,
+    w: f32,
+    h: f32,
+) -> (f32, f32) {
+    let x = match pos {
+        ImagePosition::Left | ImagePosition::TopLeft | ImagePosition::BottomLeft => 0.0,
+        ImagePosition::Right | ImagePosition::TopRight | ImagePosition::BottomRight => win_w - w,
+        _ => (win_w - w) / 2.0,
+    };
+    let y = match pos {
+        ImagePosition::Top | ImagePosition::TopLeft | ImagePosition::TopRight => 0.0,
+        ImagePosition::Bottom | ImagePosition::BottomLeft | ImagePosition::BottomRight => win_h - h,
+        _ => (win_h - h) / 2.0,
+    };
+    (x, y)
 }
 
 /// Scale an RGB color's channels by a factor (clamped).

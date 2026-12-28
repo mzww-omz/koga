@@ -1,0 +1,15 @@
+{"environment":{"os":"linux","arch":"x86_64","cpu":"AMD Ryzen 9 9955HX"},"benchmarks":[
+{"name":"parser mixed workload","iterations":1,"avg_seconds":0.030049253,"p50_seconds":0.030049253,"p95_seconds":0.030049253,"p99_seconds":0.030049253,"bytes":2157151,"mb_per_s":71.79},
+{"name":"parser 64KiB chunk latency","iterations":33,"avg_seconds":0.001091277,"p50_seconds":0.000881935,"p95_seconds":0.001226632,"p99_seconds":0.003368140,"bytes":0,"mb_per_s":0.00},
+{"name":"plain text print","iterations":1,"avg_seconds":0.061896429,"p50_seconds":0.061896429,"p95_seconds":0.061896429,"p99_seconds":0.061896429,"bytes":5050000,"mb_per_s":81.59},
+{"name":"unicode CJK+emoji print","iterations":1,"avg_seconds":0.020891029,"p50_seconds":0.020891029,"p95_seconds":0.020891029,"p99_seconds":0.020891029,"bytes":2048890,"mb_per_s":98.08},
+{"name":"SGR per-character color","iterations":1,"avg_seconds":0.008397987,"p50_seconds":0.008397987,"p95_seconds":0.008397987,"p99_seconds":0.008397987,"bytes":2314016,"mb_per_s":275.54},
+{"name":"parser byte-at-a-time","iterations":1,"avg_seconds":0.004105293,"p50_seconds":0.004105293,"p95_seconds":0.004105293,"p99_seconds":0.004105293,"bytes":211724,"mb_per_s":51.57},
+{"name":"scrollback fill 100k lines","iterations":1,"avg_seconds":0.171030592,"p50_seconds":0.171030592,"p95_seconds":0.171030592,"p99_seconds":0.171030592,"bytes":10100000,"mb_per_s":59.05},
+{"name":"search 100k lines (miss)","iterations":5,"avg_seconds":0.120391594,"p50_seconds":0.112980871,"p95_seconds":0.122753247,"p99_seconds":0.122753247,"bytes":0,"mb_per_s":0.00},
+{"name":"search 100k lines (hit)","iterations":5,"avg_seconds":0.190546481,"p50_seconds":0.191370196,"p95_seconds":0.193105903,"p99_seconds":0.193105903,"bytes":0,"mb_per_s":0.00},
+{"name":"selection copy 100k lines","iterations":5,"avg_seconds":0.082836163,"p50_seconds":0.080363339,"p95_seconds":0.081146118,"p99_seconds":0.081146118,"bytes":0,"mb_per_s":0.00},
+{"name":"resize+reflow 100->60 cols","iterations":20,"avg_seconds":0.005972564,"p50_seconds":0.005629754,"p95_seconds":0.008699834,"p99_seconds":0.008699834,"bytes":0,"mb_per_s":0.00},
+{"name":"scroll_up full screen","iterations":1000,"avg_seconds":0.000000552,"p50_seconds":0.000000480,"p95_seconds":0.000000912,"p99_seconds":0.000001222,"bytes":0,"mb_per_s":0.00},
+{"name":"erase_display(2)","iterations":1000,"avg_seconds":0.000010527,"p50_seconds":0.000009257,"p95_seconds":0.000010189,"p99_seconds":0.000028293,"bytes":0,"mb_per_s":0.00}
+]}

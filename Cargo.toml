@@ -6,6 +6,7 @@ members = [
     "crates/koga-pty",
     "crates/koga-config",
     "crates/koga-app",
+    "crates/koga-bench",
 ]
 
 [workspace.package]

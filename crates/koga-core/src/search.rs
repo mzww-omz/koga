@@ -1,5 +1,10 @@
-//! Scrollback search: plain text, case-insensitive, and regex-lite
-//! (substring) search over logical (reflow-joined) lines.
+//! Scrollback search: plain text, case-insensitive, and substring search
+//! over logical (reflow-joined) lines.
+//!
+//! Performance note (measured with koga-bench): cell mapping is built
+//! lazily — only for lines that actually contain a match — because
+//! building it for every line dominated search time over large
+//! scrollback buffers.
 
 use crate::grid::{Grid, Line, Point};
 
@@ -33,65 +38,76 @@ impl Default for SearchOptions {
     }
 }
 
-/// A logical line: the text of a row plus its wrapped continuations,
-/// with a mapping from text offset back to (line, col).
+/// A logical line: text of a row plus its wrapped continuations.
 struct LogicalLine {
     text: String,
-    /// For each byte offset in `text`, the cell it came from.
-    cells: Vec<(Line, usize)>,
     start_line: Line,
+    end_line: Line,
 }
 
 fn logical_lines(grid: &Grid) -> Vec<LogicalLine> {
-    let mut out = Vec::new();
-    let mut current: Option<LogicalLine> = None;
-
+    let mut out: Vec<LogicalLine> = Vec::new();
     for (line, row) in grid.iter_all() {
+        let prev_wrapped = grid
+            .line(line.add(-1))
+            .map(|r| r.wrapped)
+            .unwrap_or(false);
         let text = row.text();
-        let trimmed_len = text.trim_end().len();
-        let mut cells = Vec::with_capacity(text.len());
-        let mut col = 0;
-        for ch in text.chars() {
-            let cell = row.cell(col.min(grid.cols() - 1));
-            for _ in 0..ch.len_utf8() {
-                cells.push((line, col));
-            }
-            col += if cell.is_wide_char() { 2 } else { 1 };
-            if col >= grid.cols() {
-                break;
-            }
-        }
-        cells.truncate(trimmed_len);
-
-        match current.as_mut() {
-            Some(cur) if cur.start_line.add(-1) == line || grid.line(cur.start_line).map(|r| r.wrapped).unwrap_or(false) => {
-                // Continue the previous logical line if it was wrapped.
-                let prev_wrapped = grid
-                    .line(line.add(-1))
-                    .map(|r| r.wrapped)
-                    .unwrap_or(false);
-                if prev_wrapped {
-                    cur.text.push_str(text.trim_end());
-                    cur.cells.extend(cells);
-                    continue;
-                }
+        let trimmed = text.trim_end();
+        match out.last_mut() {
+            Some(cur) if prev_wrapped => {
+                cur.text.push_str(trimmed);
+                cur.end_line = line;
+                continue;
             }
             _ => {}
         }
-
-        if let Some(cur) = current.take() {
-            out.push(cur);
-        }
-        current = Some(LogicalLine {
-            text: text.trim_end().to_string(),
-            cells,
+        out.push(LogicalLine {
+            text: trimmed.to_string(),
             start_line: line,
+            end_line: line,
         });
     }
-    if let Some(cur) = current.take() {
-        out.push(cur);
-    }
     out
+}
+
+/// Build the byte-offset -> cell map for one logical line, walking its
+/// rows once. Built lazily: only for lines that contain a match.
+fn cell_map(grid: &Grid, logical: &LogicalLine) -> Vec<(Line, usize)> {
+    let mut cells = Vec::with_capacity(logical.text.len());
+    let mut line = logical.start_line;
+    loop {
+        let Some(row) = grid.line(line) else {
+            break;
+        };
+        let has_extras = !row.extras().is_empty();
+        let mut col = 0usize;
+        while col < row.len() {
+            let cell = row.cell(col);
+            if cell.is_wide_spacer() {
+                col += 1;
+                continue;
+            }
+            if has_extras {
+                for c in row.cluster_at(col) {
+                    for _ in 0..c.len_utf8() {
+                        cells.push((line, col));
+                    }
+                }
+            } else {
+                for _ in 0..cell.c.len_utf8() {
+                    cells.push((line, col));
+                }
+            }
+            col += if cell.is_wide_char() { 2 } else { 1 };
+        }
+        if line == logical.end_line {
+            break;
+        }
+        line = line.add(1);
+    }
+    cells.truncate(logical.text.len());
+    cells
 }
 
 /// Find all matches of `needle` in the grid (history + screen).
@@ -100,27 +116,44 @@ pub fn find_all(grid: &Grid, needle: &str, case_insensitive: bool) -> Vec<Match>
     if needle.is_empty() {
         return Vec::new();
     }
+    let needle_cmp = if case_insensitive {
+        needle.to_lowercase()
+    } else {
+        needle.to_string()
+    };
     let mut results = Vec::new();
     for logical in logical_lines(grid) {
-        let haystack = if case_insensitive {
-            logical.text.to_lowercase()
+        if logical.text.is_empty() {
+            continue;
+        }
+        // Avoid cloning when case-sensitive: search the &str directly.
+        let haystack_owned;
+        let haystack: &str = if case_insensitive {
+            haystack_owned = logical.text.to_lowercase();
+            &haystack_owned
         } else {
-            logical.text.clone()
+            &logical.text
         };
-        let needle_cmp = if case_insensitive {
-            needle.to_lowercase()
-        } else {
-            needle.to_string()
-        };
-        let mut start = 0;
-        while let Some(pos) = haystack[start..].find(&needle_cmp) {
+        // Collect byte ranges first; build the cell map only if this
+        // line actually matched (once per line, not once per match).
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut start = 0usize;
+        while start <= haystack.len() {
+            let Some(pos) = haystack[start..].find(&needle_cmp) else {
+                break;
+            };
             let abs = start + pos;
             let end = abs + needle_cmp.len();
-            // Map byte offsets back to cells. Offsets are byte-based;
-            // cells vec is per-byte so indexing is direct.
-            let start_cell = logical.cells.get(abs).copied();
-            let end_cell = logical
-                .cells
+            ranges.push((abs, end));
+            start = end.max(abs + 1);
+        }
+        if ranges.is_empty() {
+            continue;
+        }
+        let cells = cell_map(grid, &logical);
+        for (abs, end) in ranges {
+            let start_cell = cells.get(abs).copied();
+            let end_cell = cells
                 .get(end.saturating_sub(1))
                 .copied()
                 .or(start_cell);
@@ -129,10 +162,6 @@ pub fn find_all(grid: &Grid, needle: &str, case_insensitive: bool) -> Vec<Match>
                     start: Point::new(sl, sc),
                     end: Point::new(el, ec),
                 });
-            }
-            start = end.max(abs + 1);
-            if start >= haystack.len() {
-                break;
             }
         }
     }
@@ -248,5 +277,20 @@ mod tests {
     fn empty_needle_returns_nothing() {
         let t = term_with(&["abc"]);
         assert!(find_all(t.grid(), "", false).is_empty());
+    }
+
+    #[test]
+    fn match_end_maps_to_last_char_cell() {
+        let t = term_with(&["hello world"]);
+        let matches = find_all(t.grid(), "world", false);
+        assert_eq!(matches[0].end, Point::new(Line(0), 10));
+    }
+
+    #[test]
+    fn unicode_needle_maps_correctly() {
+        let t = term_with(&["a世b世界c"]);
+        let matches = find_all(t.grid(), "世界", false);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].start, Point::new(Line(0), 4)); // a=0 世=1-2 b=3 世=4-5
     }
 }

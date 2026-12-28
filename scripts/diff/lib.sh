@@ -81,11 +81,13 @@ diff_kitty_window_id() {
 }
 
 # diff_koga_headless <cols> <rows> <outfile> [dumpstate] <command...>
+# Set DIFF_CWD to run the child in a specific working directory.
 diff_koga_headless() {
     local cols="$1" rows="$2" out="$3" dump="$4"
     shift 4
     local args=(--headless --cols "$cols" --rows "$rows"
         --config "$DIFF_ROOT/scripts/diff/koga-test-config.toml")
     [ -n "$dump" ] && args+=(--dump-state "$dump")
+    [ -n "${DIFF_CWD:-}" ] && args+=(--working-directory "$DIFF_CWD")
     "$DIFF_KOGA" "${args[@]}" -e "$@" >"$out" 2>>"$out.err"
 }

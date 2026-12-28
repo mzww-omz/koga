@@ -14,6 +14,17 @@ pub mod sixel;
 
 pub use performer::{AppEvent, DcsState, Performer};
 
+/// Diagnostic event sink (Phase VII diagnostic mode). The app layer
+/// implements this to collect opt-in diagnostic recordings; the protocol
+/// layer emits compact, bounded sequence summaries. Recording is disabled
+/// unless a sink is installed.
+pub trait DiagSink {
+    /// Record one diagnostic event. `kind` is a short category
+    /// (e.g. "csi", "esc", "osc", "ctrl", "dcs"); `detail` is a compact
+    /// summary that must not contain unbounded payloads.
+    fn event(&mut self, kind: &str, detail: &str);
+}
+
 use koga_core::terminal::Terminal;
 
 /// OSC payload bound: matches the parser's internal buffer so a
@@ -45,13 +56,44 @@ impl Processor {
     /// APC that followed it, so image placements anchor to the cursor
     /// position at the right point in the stream.
     pub fn feed(&mut self, bytes: &[u8], term: &mut Terminal) -> Vec<AppEvent> {
+        self.feed_impl(bytes, term, None)
+    }
+
+    /// Feed a chunk with a diagnostic sink installed (Phase VII
+    /// diagnostic mode). The sink receives compact parser-event
+    /// summaries for this chunk.
+    pub fn feed_diag(
+        &mut self,
+        bytes: &[u8],
+        term: &mut Terminal,
+        diag: &mut dyn DiagSink,
+    ) -> Vec<AppEvent> {
+        self.feed_impl(bytes, term, Some(diag))
+    }
+
+    fn feed_impl(
+        &mut self,
+        bytes: &[u8],
+        term: &mut Terminal,
+        mut diag: Option<&mut (dyn DiagSink + '_)>,
+    ) -> Vec<AppEvent> {
         let mut events = Vec::new();
         for (clean, apc) in self.apc.scan(bytes) {
+            // Fresh reborrow of the sink for each segment so the
+            // performer's lifetime stays per-iteration.
+            let seg_diag: Option<&mut (dyn DiagSink + '_)> = match diag {
+                Some(ref mut d) => Some(&mut **d),
+                None => None,
+            };
             if !clean.is_empty() {
-                let mut performer = Performer::new(term, &mut events, &mut self.dcs);
+                let mut performer =
+                    Performer::new(term, &mut events, &mut self.dcs, seg_diag);
                 self.parser.advance(&mut performer, &clean);
             }
             if let Some(payload) = apc {
+                if let Some(ref mut d) = diag {
+                    d.event("apc", &format!("kitty-graphics {} bytes", payload.len()));
+                }
                 self.kitty.handle(term, &payload);
             }
         }

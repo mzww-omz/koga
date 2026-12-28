@@ -29,6 +29,12 @@ pub struct HeadlessOptions {
     /// Write a full JSON terminal-state dump here after the run
     /// (Phase VII differential verification).
     pub dump_state_path: Option<std::path::PathBuf>,
+    /// Opt-in diagnostic recording (Phase VII section 10). Disabled by
+    /// default; when set, bounded diagnostic events are recorded to this
+    /// path and SIGUSR1 writes on-demand snapshots next to it.
+    pub diag_log: Option<std::path::PathBuf>,
+    /// Record only sizes/counts, never content.
+    pub diag_metadata_only: bool,
 }
 
 impl Default for HeadlessOptions {
@@ -41,6 +47,8 @@ impl Default for HeadlessOptions {
             timeout: Duration::from_secs(30),
             forward_stdin: false,
             dump_state_path: None,
+            diag_log: None,
+            diag_metadata_only: false,
         }
     }
 }
@@ -111,6 +119,14 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
         }
     });
 
+    // Phase VII diagnostic mode: opt-in bounded recording.
+    let mut diag = opts.diag_log.as_ref().map(|path| {
+        eprintln!("{}", crate::diagnostics::DIAG_WARNING);
+        eprintln!("koga: diagnostic log: {}", path.display());
+        crate::diagnostics::install_snapshot_handler();
+        crate::diagnostics::DiagLog::new(path.clone(), opts.diag_metadata_only)
+    });
+
     let mut term = Terminal::new(
         opts.cols as usize,
         opts.rows as usize,
@@ -149,22 +165,65 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
     };
 
     loop {
+        // On-demand diagnostic snapshot (SIGUSR1).
+        if let Some(d) = diag.as_ref() {
+            if crate::diagnostics::take_snapshot_request() {
+                let state = crate::state_dump::dump_state_json(&term);
+                match d.write_snapshot(&state, "headless SIGUSR1 snapshot") {
+                    Ok(p) => eprintln!("koga: diagnostic snapshot written to {}", p.display()),
+                    Err(e) => eprintln!("koga: snapshot failed: {e}"),
+                }
+            }
+        }
+
         // Drain PTY output.
         let mut got_data = false;
         while let Ok(chunk) = rx.try_recv() {
             got_data = true;
-            let evs = processor.feed(&chunk, &mut term);
-            for ev in evs {
-                let permitted = apply_clipboard_policy(config.security.osc52, &ev);
-                if !permitted {
-                    // Denied clipboard operations are dropped silently;
-                    // the child receives no data either way.
+            let chunk_start = std::time::Instant::now();
+            let cursor_before = term.cursor().point;
+            if let Some(d) = diag.as_mut() {
+                d.record_pty("pty-out", &chunk);
+                let evs = processor.feed_diag(&chunk, &mut term, d);
+                for ev in evs {
+                    let permitted = apply_clipboard_policy(config.security.osc52, &ev);
+                    if !permitted {
+                        // Denied clipboard operations are dropped silently;
+                        // the child receives no data either way.
+                    }
+                    events.push(ev);
                 }
-                events.push(ev);
+            } else {
+                let evs = processor.feed(&chunk, &mut term);
+                for ev in evs {
+                    let permitted = apply_clipboard_policy(config.security.osc52, &ev);
+                    if !permitted {
+                        // Denied clipboard operations are dropped silently;
+                        // the child receives no data either way.
+                    }
+                    events.push(ev);
+                }
+            }
+            if let Some(d) = diag.as_mut() {
+                let cursor_after = term.cursor().point;
+                if cursor_after != cursor_before {
+                    d.record(
+                        "cursor",
+                        &format!(
+                            "({}, {}) -> ({}, {})",
+                            cursor_before.line.0, cursor_before.col,
+                            cursor_after.line.0, cursor_after.col
+                        ),
+                    );
+                }
+                d.record("timing", &format!("feed {:?}", chunk_start.elapsed()));
             }
             // Send query responses back to the child.
             let response = term.take_response();
             if !response.is_empty() {
+                if let Some(d) = diag.as_mut() {
+                    d.record("response", &format!("{} bytes: {:02x?}", response.len(), &response[..response.len().min(32)]));
+                }
                 let _ = writer.write_all(&response);
                 let _ = writer.flush();
             }
@@ -173,6 +232,9 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
         // Forward stdin if configured.
         if let Some(srx) = &stdin_thread {
             while let Ok(data) = srx.try_recv() {
+                if let Some(d) = diag.as_mut() {
+                    d.record_pty("pty-in", &data);
+                }
                 let _ = writer.write_all(&data);
                 let _ = writer.flush();
             }
@@ -206,6 +268,9 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
         if start.elapsed() > opts.timeout {
             session.kill();
             let _ = session.wait();
+            if let Some(d) = diag.as_ref() {
+                let _ = d.flush();
+            }
             return Err(format!("timeout after {:?}", opts.timeout));
         }
 
@@ -221,6 +286,14 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
     if let Some(path) = &opts.dump_state_path {
         let json = crate::state_dump::dump_state_json(&term);
         std::fs::write(path, json).map_err(|e| format!("state dump: {e}"))?;
+    }
+
+    if let Some(d) = diag.as_ref() {
+        if let Err(e) = d.flush() {
+            eprintln!("koga: diagnostic flush failed: {e}");
+        } else {
+            eprintln!("koga: diagnostic log written to {}", d.path().display());
+        }
     }
 
     let screen = crate::screen_to_string(&term);
@@ -258,6 +331,8 @@ mod tests {
             timeout: Duration::from_secs(10),
             forward_stdin: false,
             dump_state_path: None,
+            diag_log: None,
+            diag_metadata_only: false,
         };
         run(&opts, &Config::default()).expect("headless run")
     }
@@ -429,6 +504,8 @@ mod real_app_tests {
             timeout: Duration::from_secs(20),
             forward_stdin: false,
             dump_state_path: None,
+            diag_log: None,
+            diag_metadata_only: false,
         };
         let mut config = Config::default();
         config.terminal.env = vec![format!("TERMINFO={}", tdir.display())];

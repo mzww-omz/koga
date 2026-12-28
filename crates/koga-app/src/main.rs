@@ -44,6 +44,12 @@ OPTIONS:
     --rows N               Override grid rows (headless/GUI)
     --dump-state <PATH>    With --headless: write full JSON terminal-state
                            dump after the run (differential verification)
+    --diag-log <PATH>      Opt-in diagnostic recording (bounded buffer,
+                           local files only, never uploaded). WARNING: may
+                           capture sensitive data; review before sharing.
+                           SIGUSR1 writes an on-demand snapshot.
+    --diag-metadata-only   With --diag-log: record sizes/counts only,
+                           never content
 
 The GUI runner (winit + Metal/OpenGL renderers) is under development;
 see docs/PLATFORM_SUPPORT.md for the current verification status."
@@ -68,6 +74,8 @@ fn real_main() -> Result<u8, String> {
     let mut cols_override: Option<u16> = None;
     let mut rows_override: Option<u16> = None;
     let mut dump_state: Option<std::path::PathBuf> = None;
+    let mut diag_log: Option<std::path::PathBuf> = None;
+    let mut diag_metadata_only = false;
     #[allow(unused_variables, unused_assignments)]
     let mut smoke_duration: Option<std::time::Duration> = None;
     #[allow(unused_variables, unused_assignments)]
@@ -158,6 +166,13 @@ fn real_main() -> Result<u8, String> {
                     args.get(i).ok_or("--dump-state requires a path")?,
                 ));
             }
+            "--diag-log" => {
+                i += 1;
+                diag_log = Some(std::path::PathBuf::from(
+                    args.get(i).ok_or("--diag-log requires a path")?,
+                ));
+            }
+            "--diag-metadata-only" => diag_metadata_only = true,
             "--smoke-test" => {
                 i += 1;
                 let secs: u64 = args
@@ -210,6 +225,8 @@ fn real_main() -> Result<u8, String> {
             command,
             cwd: working_dir,
             dump_state_path: dump_state,
+            diag_log,
+            diag_metadata_only,
             ..Default::default()
         };
         let outcome = headless::run(&opts, &config)?;

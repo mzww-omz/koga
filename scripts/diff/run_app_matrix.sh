@@ -83,7 +83,7 @@ reset_state() {
 }
 reset_state
 
-PASS=0; FAIL=0; BLOCKED=0; KNOWN=0
+PASS=0; FAIL=0; BLOCKED=0; KNOWN=0; PARTIAL=0
 : >"$OUT/summary.txt"
 
 run_one() {
@@ -159,7 +159,7 @@ run_one() {
                 # any two runs; record PARTIAL with the diff saved for
                 # manual structure review rather than claiming a defect.
                 echo "PARTIAL $name (dynamic system metrics; see text-diff.txt for structure review)" | tee -a "$OUT/summary.txt"
-                PASS=$((PASS+1))
+                PARTIAL=$((PARTIAL+1))
             else
                 FAIL=$((FAIL+1)); echo "FAIL $name" | tee -a "$OUT/summary.txt"
             fi ;;
@@ -174,4 +174,4 @@ for entry in "${APPS[@]}"; do
     run_one "$name" "$scenario" $cmdline
 done
 
-echo "=== app matrix summary: PASS=$PASS FAIL=$FAIL BLOCKED=$BLOCKED ===" | tee -a "$OUT/summary.txt"
+echo "=== app matrix summary: PASS=$PASS PARTIAL=$PARTIAL FAIL=$FAIL BLOCKED=$BLOCKED ===" | tee -a "$OUT/summary.txt"

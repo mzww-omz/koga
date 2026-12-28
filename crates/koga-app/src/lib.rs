@@ -10,6 +10,7 @@
 //!   display. The GUI runner (winit + GPU renderers) is a separate,
 //!   not-yet-implemented target — see docs/PLATFORM_SUPPORT.md.
 
+pub mod diagnostics;
 pub mod headless;
 pub mod state_dump;
 

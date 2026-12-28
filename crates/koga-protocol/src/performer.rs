@@ -58,10 +58,13 @@ pub struct DcsState {
 
 /// Stateful performer. Created per `feed` call; persistent parser state
 /// lives in the `vte::Parser` and `DcsState` owned by `Processor`.
-pub struct Performer<'a> {
+pub struct Performer<'a, 'b> {
     pub term: &'a mut Terminal,
     pub events: &'a mut Vec<AppEvent>,
     dcs: &'a mut DcsState,
+    /// Optional diagnostic sink (Phase VII diagnostic mode). Separate
+    /// lifetime: the sink borrow may outlive the per-chunk borrows.
+    diag: Option<&'b mut (dyn crate::DiagSink + 'b)>,
     /// Last printed character, for REP (CSI b).
     last_char: Option<char>,
     /// modifyOtherKeys mode (xterm), accepted but limited.
@@ -70,20 +73,49 @@ pub struct Performer<'a> {
     pub kitty_keyboard_flags: u16,
 }
 
-impl<'a> Performer<'a> {
+impl<'a, 'b> Performer<'a, 'b> {
     pub fn new(
         term: &'a mut Terminal,
         events: &'a mut Vec<AppEvent>,
         dcs: &'a mut DcsState,
+        diag: Option<&'b mut (dyn crate::DiagSink + 'b)>,
     ) -> Self {
         Performer {
             term,
             events,
             dcs,
+            diag,
             last_char: None,
             modify_other_keys: 0,
             kitty_keyboard_flags: 0,
         }
+    }
+
+    /// Emit a diagnostic event if a sink is installed.
+    fn diag(&mut self, kind: &str, detail: &str) {
+        if let Some(d) = self.diag.as_mut() {
+            d.event(kind, detail);
+        }
+    }
+
+    /// Compact parameter summary for diagnostics (bounded length).
+    fn diag_params(params: &Params) -> String {
+        let mut out = String::new();
+        for sub in params.iter().take(8) {
+            if !out.is_empty() {
+                out.push(';');
+            }
+            for (i, p) in sub.iter().take(4).enumerate() {
+                if i > 0 {
+                    out.push(':');
+                }
+                out.push_str(&p.to_string());
+            }
+        }
+        if out.len() > 64 {
+            out.truncate(64);
+        }
+        out
     }
 
     /// First subparameter of the idx-th parameter, if present.
@@ -479,13 +511,14 @@ impl<'a> Performer<'a> {
     }
 }
 
-impl Perform for Performer<'_> {
+impl Perform for Performer<'_, '_> {
     fn print(&mut self, c: char) {
         self.last_char = Some(c);
         self.term.print(c);
     }
 
     fn execute(&mut self, byte: u8) {
+        self.diag("ctrl", &format!("0x{byte:02x}"));
         if self.dcs.handler == DcsHandler::Sixel {
             // Controls inside SIXEL data (some encoders emit CR/LF)
             // must not move the cursor or ring the bell.
@@ -532,10 +565,22 @@ impl Perform for Performer<'_> {
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        // Record only the OSC command number, never the payload (which
+        // may contain titles, paths, or clipboard data).
+        let cmd = params
+            .first()
+            .map(|p| String::from_utf8_lossy(p).to_string())
+            .unwrap_or_default();
+        self.diag("osc", &format!("{}{}", cmd, if bell_terminated { " BEL" } else { " ST" }));
         self.handle_osc(params, bell_terminated);
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        let inter: String = intermediates.iter().map(|b| *b as char).collect();
+        self.diag(
+            "csi",
+            &format!("{}{}{} {}{}", if ignore { "!" } else { "" }, Self::diag_params(params), inter, action, ""),
+        );
         if ignore {
             return; // too many params/intermediates: drop safely
         }
@@ -724,6 +769,8 @@ impl Perform for Performer<'_> {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
+        let inter: String = intermediates.iter().map(|b| *b as char).collect();
+        self.diag("esc", &format!("{}{} 0x{byte:02x}", inter, if ignore { "!" } else { "" }));
         if ignore {
             return;
         }

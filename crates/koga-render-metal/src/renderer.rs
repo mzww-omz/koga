@@ -21,21 +21,8 @@ use koga_render::{
 };
 use koga_text::FontSystem;
 
-/// Initial vertex capacity of the streaming buffers.
-const INITIAL_CAPACITY_VERTICES: usize = 4096;
-
-/// Maximum number of committed-but-not-yet-completed command buffers.
-///
-/// The vertex buffers and atlas/image textures use `StorageModeShared`,
-/// so CPU writes are immediately visible to the GPU. Unlike OpenGL
-/// (whose driver renames or synchronizes buffers behind the app's
-/// back), Metal leaves this hazard to the application: without a bound
-/// on in-flight frames, frame N+1 could overwrite vertices or texels
-/// that frame N's command buffer is still reading. Capping in-flight
-/// frames at 3 (and waiting for the oldest before reusing shared
-/// resources) is the standard minimal synchronization; it costs nothing
-/// when the GPU keeps up, which is the normal case for terminal-sized
-/// frames.
+/// Limit queued frames. Each command buffer retains its own immutable
+/// vertex data and the texture versions it references.
 const MAX_IN_FLIGHT_FRAMES: usize = 3;
 
 /// Metal Shading Language source, compiled at runtime.
@@ -151,10 +138,6 @@ pub struct MetalRenderer {
     rect_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     glyph_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     image_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    rect_buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
-    rect_capacity_vertices: usize,
-    glyph_buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
-    glyph_capacity_vertices: usize,
     /// Uploaded atlas textures, indexed by page.
     atlas_textures: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
     /// Write counter of each uploaded page (re-upload on change).
@@ -227,21 +210,12 @@ impl MetalRenderer {
             &Self::glyph_vertex_descriptor(),
         )?;
 
-        let rect_buffer =
-            Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * RECT_VERTEX_FLOATS * 4)?;
-        let glyph_buffer =
-            Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * GLYPH_VERTEX_FLOATS * 4)?;
-
         Ok(Self {
             device,
             queue,
             rect_pipeline,
             glyph_pipeline,
             image_pipeline,
-            rect_buffer,
-            rect_capacity_vertices: INITIAL_CAPACITY_VERTICES,
-            glyph_buffer,
-            glyph_capacity_vertices: INITIAL_CAPACITY_VERTICES,
             atlas_textures: Vec::new(),
             atlas_uploaded_writes: Vec::new(),
             color_atlas_textures: Vec::new(),
@@ -256,13 +230,20 @@ impl MetalRenderer {
         })
     }
 
-    fn make_buffer(
-        device: &ProtocolObject<dyn MTLDevice>,
-        bytes: usize,
-    ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
-        device
-            .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
-            .ok_or_else(|| MetalError(format!("failed to allocate {bytes}-byte buffer")))
+    fn vertex_buffer(&self, verts: &[f32]) -> Option<Retained<ProtocolObject<dyn MTLBuffer>>> {
+        let bytes = std::mem::size_of_val(verts);
+        let buffer = self
+            .device
+            .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)?;
+        // The new buffer is exclusively owned until encoded into the draw.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                verts.as_ptr(),
+                buffer.contents().cast::<f32>().as_ptr(),
+                verts.len(),
+            );
+        }
+        Some(buffer)
     }
 
     fn rect_vertex_descriptor() -> Retained<MTLVertexDescriptor> {
@@ -279,7 +260,7 @@ impl MetalRenderer {
             a1.setBufferIndex(0);
             let layouts = vd.layouts();
             let l0 = layouts.objectAtIndexedSubscript(0);
-            l0.setStride((RECT_VERTEX_FLOATS * 4) as usize);
+            l0.setStride(RECT_VERTEX_FLOATS * 4);
             l0.setStepFunction(MTLVertexStepFunction::PerVertex);
         }
         vd
@@ -303,7 +284,7 @@ impl MetalRenderer {
             a2.setBufferIndex(0);
             let layouts = vd.layouts();
             let l0 = layouts.objectAtIndexedSubscript(0);
-            l0.setStride((GLYPH_VERTEX_FLOATS * 4) as usize);
+            l0.setStride(GLYPH_VERTEX_FLOATS * 4);
             l0.setStepFunction(MTLVertexStepFunction::PerVertex);
         }
         vd
@@ -519,10 +500,13 @@ impl MetalRenderer {
 
         // -- rects: one batched draw call ------------------------------
         if !rect_verts.is_empty() {
-            self.write_rect_buffer(&rect_verts);
+            let Some(buffer) = self.vertex_buffer(&rect_verts) else {
+                encoder.endEncoding();
+                return;
+            };
             encoder.setRenderPipelineState(&self.rect_pipeline);
             unsafe {
-                encoder.setVertexBuffer_offset_atIndex(Some(&*self.rect_buffer), 0, 0);
+                encoder.setVertexBuffer_offset_atIndex(Some(&*buffer), 0, 0);
                 encoder.drawPrimitives_vertexStart_vertexCount(
                     MTLPrimitiveType::Triangle,
                     0,
@@ -549,10 +533,12 @@ impl MetalRenderer {
             else {
                 continue;
             };
-            self.write_glyph_buffer(verts);
+            let Some(buffer) = self.vertex_buffer(verts) else {
+                continue;
+            };
             encoder.setRenderPipelineState(&self.glyph_pipeline);
             unsafe {
-                encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
+                encoder.setVertexBuffer_offset_atIndex(Some(&*buffer), 0, 0);
                 encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
                 encoder.drawPrimitives_vertexStart_vertexCount(
                     MTLPrimitiveType::Triangle,
@@ -579,10 +565,21 @@ impl MetalRenderer {
             else {
                 continue;
             };
-            self.write_glyph_buffer(verts);
+            let Some(buffer) = self.vertex_buffer(verts) else {
+                continue;
+            };
             encoder.setRenderPipelineState(&self.image_pipeline);
+            let color_uniforms = Uniforms {
+                atlas_size: [koga_text::cbdt::COLOR_PAGE_SIZE as f32; 2],
+                ..uniforms
+            };
             unsafe {
-                encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
+                encoder.setVertexBytes_length_atIndex(
+                    NonNull::from(&color_uniforms).cast::<c_void>(),
+                    core::mem::size_of::<Uniforms>(),
+                    1,
+                );
+                encoder.setVertexBuffer_offset_atIndex(Some(&*buffer), 0, 0);
                 encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
                 encoder.drawPrimitives_vertexStart_vertexCount(
                     MTLPrimitiveType::Triangle,
@@ -594,6 +591,15 @@ impl MetalRenderer {
             glyph_vertices += verts.len() / GLYPH_VERTEX_FLOATS;
         }
 
+        if !color_glyphs_by_page.is_empty() {
+            unsafe {
+                encoder.setVertexBytes_length_atIndex(
+                    NonNull::from(&uniforms).cast::<c_void>(),
+                    core::mem::size_of::<Uniforms>(),
+                    1,
+                );
+            }
+        }
         // -- terminal inline images (above text) ----------------------
         if scene
             .images
@@ -606,10 +612,13 @@ impl MetalRenderer {
         // -- overlay rects (top z-order) -------------------------------
         // UI overlays (search bar) whose background must cover text.
         if !overlay_rect_verts.is_empty() {
-            self.write_rect_buffer(&overlay_rect_verts);
+            let Some(buffer) = self.vertex_buffer(&overlay_rect_verts) else {
+                encoder.endEncoding();
+                return;
+            };
             encoder.setRenderPipelineState(&self.rect_pipeline);
             unsafe {
-                encoder.setVertexBuffer_offset_atIndex(Some(&*self.rect_buffer), 0, 0);
+                encoder.setVertexBuffer_offset_atIndex(Some(&*buffer), 0, 0);
                 encoder.drawPrimitives_vertexStart_vertexCount(
                     MTLPrimitiveType::Triangle,
                     0,
@@ -633,10 +642,12 @@ impl MetalRenderer {
             else {
                 continue;
             };
-            self.write_glyph_buffer(verts);
+            let Some(buffer) = self.vertex_buffer(verts) else {
+                continue;
+            };
             encoder.setRenderPipelineState(&self.glyph_pipeline);
             unsafe {
-                encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
+                encoder.setVertexBuffer_offset_atIndex(Some(&*buffer), 0, 0);
                 encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
                 encoder.drawPrimitives_vertexStart_vertexCount(
                     MTLPrimitiveType::Triangle,
@@ -695,7 +706,9 @@ impl MetalRenderer {
                 placed.uv[3],
                 color,
             );
-            self.write_glyph_buffer(&verts);
+            let Some(buffer) = self.vertex_buffer(&verts) else {
+                continue;
+            };
             encoder.setRenderPipelineState(&self.image_pipeline);
             // u_atlas_size must be the image size for this draw; the
             // shared Uniforms block carries the atlas size, so images
@@ -710,7 +723,7 @@ impl MetalRenderer {
                     core::mem::size_of::<Uniforms>(),
                     1,
                 );
-                encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
+                encoder.setVertexBuffer_offset_atIndex(Some(&*buffer), 0, 0);
                 encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
                 encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 6);
             }
@@ -788,36 +801,6 @@ impl MetalRenderer {
         true
     }
 
-    /// Copy rect vertices into the streaming buffer, growing it if needed.
-    fn write_rect_buffer(&mut self, verts: &[f32]) {
-        let needed = verts.len() / RECT_VERTEX_FLOATS;
-        if needed > self.rect_capacity_vertices {
-            let cap = (needed * 2).max(INITIAL_CAPACITY_VERTICES);
-            self.rect_buffer = Self::make_buffer(&self.device, cap * RECT_VERTEX_FLOATS * 4)
-                .expect("grow rect buffer");
-            self.rect_capacity_vertices = cap;
-        }
-        unsafe {
-            let dst = self.rect_buffer.contents().cast::<f32>().as_ptr();
-            core::ptr::copy_nonoverlapping(verts.as_ptr(), dst, verts.len());
-        }
-    }
-
-    /// Copy glyph vertices into the streaming buffer, growing it if needed.
-    fn write_glyph_buffer(&mut self, verts: &[f32]) {
-        let needed = verts.len() / GLYPH_VERTEX_FLOATS;
-        if needed > self.glyph_capacity_vertices {
-            let cap = (needed * 2).max(INITIAL_CAPACITY_VERTICES);
-            self.glyph_buffer = Self::make_buffer(&self.device, cap * GLYPH_VERTEX_FLOATS * 4)
-                .expect("grow glyph buffer");
-            self.glyph_capacity_vertices = cap;
-        }
-        unsafe {
-            let dst = self.glyph_buffer.contents().cast::<f32>().as_ptr();
-            core::ptr::copy_nonoverlapping(verts.as_ptr(), dst, verts.len());
-        }
-    }
-
     /// Drop command buffers that have completed (or errored).
     fn reap_in_flight(&mut self) {
         self.in_flight.retain(|cb| {
@@ -859,23 +842,20 @@ impl MetalRenderer {
         if !needs_upload {
             return true;
         }
-        let tex = match &self.color_atlas_textures[idx] {
-            Some(t) => t.clone(),
-            None => {
-                let desc = unsafe {
-                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                        MTLPixelFormat::RGBA8Unorm,
-                        koga_text::cbdt::COLOR_PAGE_SIZE,
-                        koga_text::cbdt::COLOR_PAGE_SIZE,
-                        false,
-                    )
-                };
-                desc.setStorageMode(MTLStorageMode::Shared);
-                desc.setUsage(MTLTextureUsage::ShaderRead);
-                match self.device.newTextureWithDescriptor(&desc) {
-                    Some(t) => t,
-                    None => return false,
-                }
+        let tex = {
+            let desc = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    MTLPixelFormat::RGBA8Unorm,
+                    koga_text::cbdt::COLOR_PAGE_SIZE,
+                    koga_text::cbdt::COLOR_PAGE_SIZE,
+                    false,
+                )
+            };
+            desc.setStorageMode(MTLStorageMode::Shared);
+            desc.setUsage(MTLTextureUsage::ShaderRead);
+            match self.device.newTextureWithDescriptor(&desc) {
+                Some(t) => t,
+                None => return false,
             }
         };
         let region = MTLRegion {
@@ -919,31 +899,28 @@ impl MetalRenderer {
             return true;
         }
 
-        let tex = match &self.atlas_textures[idx] {
-            Some(t) => t.clone(),
-            None => {
-                let desc = unsafe {
-                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                        MTLPixelFormat::R8Unorm,
-                        koga_text::atlas::PAGE_SIZE as usize,
-                        koga_text::atlas::PAGE_SIZE as usize,
-                        false,
-                    )
-                };
-                desc.setStorageMode(MTLStorageMode::Shared);
-                desc.setUsage(MTLTextureUsage::ShaderRead);
-                match self.device.newTextureWithDescriptor(&desc) {
-                    Some(t) => t,
-                    None => return false,
-                }
+        let tex = {
+            let desc = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    MTLPixelFormat::R8Unorm,
+                    koga_text::atlas::PAGE_SIZE,
+                    koga_text::atlas::PAGE_SIZE,
+                    false,
+                )
+            };
+            desc.setStorageMode(MTLStorageMode::Shared);
+            desc.setUsage(MTLTextureUsage::ShaderRead);
+            match self.device.newTextureWithDescriptor(&desc) {
+                Some(t) => t,
+                None => return false,
             }
         };
 
         let region = MTLRegion {
             origin: MTLOrigin { x: 0, y: 0, z: 0 },
             size: MTLSize {
-                width: koga_text::atlas::PAGE_SIZE as usize,
-                height: koga_text::atlas::PAGE_SIZE as usize,
+                width: koga_text::atlas::PAGE_SIZE,
+                height: koga_text::atlas::PAGE_SIZE,
                 depth: 1,
             },
         };
@@ -955,7 +932,7 @@ impl MetalRenderer {
                 0,
                 NonNull::new(atlas_page.data.as_ptr() as *mut c_void)
                     .expect("atlas data is non-empty"),
-                koga_text::atlas::PAGE_SIZE as usize,
+                koga_text::atlas::PAGE_SIZE,
             );
         }
         self.atlas_textures[idx] = Some(tex);

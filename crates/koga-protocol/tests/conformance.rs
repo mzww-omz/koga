@@ -671,7 +671,10 @@ fn sgr_colon_form_still_works() {
     let mut p = Processor::new();
     let mut t = Terminal::new(80, 24, 100);
     let pen = pen_after(&mut p, &mut t, "\x1b[4:3mX");
-    assert_eq!(pen.underline_style(), koga_core::cell::UnderlineStyle::Curly);
+    assert_eq!(
+        pen.underline_style(),
+        koga_core::cell::UnderlineStyle::Curly
+    );
     let pen = pen_after(&mut p, &mut t, "\x1b[0m\x1b[38:5:196mX");
     assert_eq!(pen.fg, koga_core::color::Color::Indexed(196));
 }
@@ -683,6 +686,63 @@ fn sgr_mixed_semicolon_and_colon() {
     let mut t = Terminal::new(80, 24, 100);
     let pen = pen_after(&mut p, &mut t, "\x1b[1;4:3;31mX");
     assert!(pen.flags.contains(Flags::BOLD));
-    assert_eq!(pen.underline_style(), koga_core::cell::UnderlineStyle::Curly);
+    assert_eq!(
+        pen.underline_style(),
+        koga_core::cell::UnderlineStyle::Curly
+    );
     assert_eq!(pen.fg, koga_core::color::Color::Named(1));
+}
+
+#[test]
+fn fragmented_tui_colors_preserve_attributes_and_bce() {
+    use koga_core::{Color, Flags, Line, Rgb, Terminal};
+    let mut t = Terminal::new(8, 3, 0);
+    let mut p = koga_protocol::Processor::new();
+    for byte in b"\x1b[48;2;20;58;86m\x1b[2J\x1b[38;2;250;220;100;4:3;58;5;200mX\x1b[38:2::12:34:56;49mY\x1b[0mZ" {
+        p.feed(&[*byte], &mut t);
+    }
+    let row = t.grid().screen_line(Line(0));
+    assert_eq!(row.cell(0).fg, Color::Spec(Rgb::new(250, 220, 100)));
+    assert_eq!(row.cell(0).bg, Color::Spec(Rgb::new(20, 58, 86)));
+    assert_eq!(row.cell(0).underline_color, Color::Indexed(200));
+    assert!(!row.cell(0).flags.contains(Flags::DIM));
+    assert_eq!(row.cell(1).fg, Color::Spec(Rgb::new(12, 34, 56)));
+    assert_eq!(row.cell(1).bg, Color::Background);
+    assert_eq!(row.cell(2).fg, Color::Foreground);
+    assert_eq!(t.grid().screen_line(Line(2)).cell(7).bg, row.cell(0).bg);
+}
+
+#[test]
+fn repeat_and_keyboard_negotiation_survive_chunk_boundaries() {
+    let mut term = koga_core::Terminal::new(12, 2, 0);
+    let mut p = koga_protocol::Processor::new();
+    for byte in b"x\x1b[3b\x1b[>4;2m" {
+        p.feed(&[*byte], &mut term);
+    }
+    assert_eq!(
+        term.grid()
+            .screen_line(koga_core::Line(0))
+            .text()
+            .trim_end(),
+        "xxxx"
+    );
+    assert_eq!(p.modify_other_keys, 2);
+    p.feed(b"\x1b[>4;0m", &mut term);
+    assert_eq!(p.modify_other_keys, 0);
+}
+
+#[test]
+fn canonical_backspace_echo_erases_input() {
+    let mut t = koga_core::Terminal::new(8, 2, 0);
+    let mut p = koga_protocol::Processor::new();
+    for byte in b"abc\x08 \x08\x08 \x08\x08 \x08" {
+        p.feed(&[*byte], &mut t);
+    }
+    assert_eq!(t.cursor().point.col, 0);
+    assert!(t
+        .grid()
+        .screen_line(koga_core::Line(0))
+        .text()
+        .trim()
+        .is_empty());
 }

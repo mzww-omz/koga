@@ -305,9 +305,8 @@ pub struct TabBar {
 /// Search overlay state: match highlights plus the minimal search bar.
 #[derive(Clone, Debug, Default)]
 pub struct SearchView {
-    /// Match ranges as (line, start_col, end_col inclusive), sorted by
-    /// line then column. Bounded by the app (result cap).
-    pub ranges: Vec<(koga_core::grid::Line, u16, u16)>,
+    /// Inclusive cell ranges in screen order, including wrapped matches.
+    pub ranges: Vec<koga_core::search::Match>,
     /// Index into `ranges` of the current match (drawn brighter).
     pub current: Option<usize>,
     /// The query text shown in the bar.
@@ -437,8 +436,8 @@ pub fn build_scene(
     );
     let ranges_for = |line: koga_core::grid::Line| -> (usize, usize) {
         let Some(sv) = search else { return (0, 0) };
-        let lo = sv.ranges.partition_point(|(l, _, _)| *l < line);
-        let hi = sv.ranges.partition_point(|(l, _, _)| *l <= line);
+        let lo = sv.ranges.partition_point(|m| m.end.line < line);
+        let hi = sv.ranges.partition_point(|m| m.start.line <= line);
         (lo, hi)
     };
 
@@ -468,13 +467,7 @@ pub fn build_scene(
             let is_default_bg = bg == Color::Background;
             if !is_default_bg {
                 let color = resolve_color(bg, cfg, term, false);
-                scene.items.push(RenderItem::Rect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    color,
-                });
+                scene.items.push(RenderItem::Rect { x, y, w, h, color });
             }
 
             // Selection highlight.
@@ -494,8 +487,9 @@ pub fn build_scene(
             // Search match highlight.
             if mlo < mhi {
                 if let Some(sv) = search {
-                    for (i, (_, c0, c1)) in sv.ranges[mlo..mhi].iter().enumerate() {
-                        if col >= *c0 as usize && col <= *c1 as usize {
+                    for (i, hit) in sv.ranges[mlo..mhi].iter().enumerate() {
+                        let point = koga_core::Point::new(line, col);
+                        if point >= hit.start && point <= hit.end {
                             scene.items.push(RenderItem::Rect {
                                 x,
                                 y,
@@ -1085,7 +1079,7 @@ fn build_row_glyphs(
     let mut col = 0usize;
     while col < cols {
         let cell = row.cell(col);
-        if cell.is_wide_spacer() || cell.c == ' ' {
+        if cell.is_wide_spacer() || cell.c == ' ' || cell.flags.contains(Flags::HIDDEN) {
             col += 1;
             continue;
         }
@@ -1128,8 +1122,7 @@ fn build_row_glyphs(
             let dim = cell.flags.contains(Flags::DIM);
             let inverse = cell.flags.contains(Flags::INVERSE) || term.modes.reverse_video;
             let color = cell_fg_color(cell, inverse, dim, bold, cfg, term, sel, line, col);
-            if boxes::procedural_cell(cell.c, x0, y0, x1 - x0, y1 - y0, color, &mut scene.items)
-            {
+            if boxes::procedural_cell(cell.c, x0, y0, x1 - x0, y1 - y0, color, &mut scene.items) {
                 col += span;
                 continue;
             }
@@ -1141,6 +1134,10 @@ fn build_row_glyphs(
         let inverse = cell.flags.contains(Flags::INVERSE) || term.modes.reverse_video;
 
         // Collect the run: consecutive cells with same style.
+        let Some(base_face) = fs.resolve_char(cell.c, bold, italic) else {
+            col += 1;
+            continue;
+        };
         let run_start = col;
         let mut run_end = col + 1;
         while run_end < cols {
@@ -1162,7 +1159,12 @@ fn build_row_glyphs(
                 && c.flags.contains(Flags::DIM) == dim
                 && (c.flags.contains(Flags::INVERSE) || term.modes.reverse_video) == inverse
                 && c.fg == cell.fg;
-            if !same || c.c == ' ' {
+            if !same
+                || c.c == ' '
+                || c.flags.contains(Flags::HIDDEN)
+                || (inverse && c.bg != cell.bg)
+                || fs.resolve_char(c.c, bold, italic) != Some(base_face)
+            {
                 break;
             }
             run_end += 1;
@@ -1196,15 +1198,16 @@ fn build_row_glyphs(
         // and rasterizing its glyph IDs with another renders .notdef
         // boxes (found by screenshot diff — "AB中C" rendered 中 as a
         // box because DejaVu shaped it as glyph 0 and WenQuanYi's
-        // glyph 0 was then drawn).
+        // glyph 0 was then drawn). Run collection also stops at face
+        // changes; keeping the sub-run loop makes that invariant
+        // explicit and preserves ligatures within each face.
         struct Cluster {
             off: usize,
             len: usize,
-            col: usize,
             face: koga_text::FaceId,
         }
         let mut clusters: Vec<Cluster> = Vec::with_capacity(byte_to_col.len());
-        for (idx, (off, col)) in byte_to_col.iter().enumerate() {
+        for (idx, (off, _)) in byte_to_col.iter().enumerate() {
             let next_off = byte_to_col
                 .get(idx + 1)
                 .map(|(o, _)| *o)
@@ -1216,7 +1219,6 @@ fn build_row_glyphs(
             clusters.push(Cluster {
                 off: *off,
                 len: next_off - *off,
-                col: *col,
                 face,
             });
         }
@@ -1537,13 +1539,7 @@ fn push_cursor(
     match style.shape() {
         CursorStyle::Block | CursorStyle::BlinkingBlock => {
             if focused {
-                scene.items.push(RenderItem::Rect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    color,
-                });
+                scene.items.push(RenderItem::Rect { x, y, w, h, color });
             } else {
                 // Hollow: outline only.
                 let t = 2.0;

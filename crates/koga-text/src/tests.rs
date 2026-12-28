@@ -248,7 +248,6 @@ mod emoji_clusters {
     }
 }
 
-
 /// Phase VII regression: generic family aliases must resolve through the
 /// system fontconfig (the authority every reference terminal uses), not
 /// fontdb's internal pick. Verified against `fc-match` itself.

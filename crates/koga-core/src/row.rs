@@ -101,16 +101,20 @@ impl Row {
 
     /// Remove any wide-char pairing that would dangle after truncation.
     pub fn clear_dangling_wide(&mut self) {
+        self.repair_wide(Color::Background);
+    }
+
+    pub(crate) fn repair_wide(&mut self, bg: Color) {
         let len = self.cells.len();
         for i in 0..len {
             let wide = self.cells[i].is_wide_char();
             let spacer = self.cells[i].is_wide_spacer();
-            if wide && (i + 1 >= len || !self.cells[i + 1].is_wide_spacer()) {
-                self.cells[i].flags.remove(crate::cell::Flags::WIDE_CHAR);
-            }
-            if spacer && (i == 0 || !self.cells[i - 1].is_wide_char()) {
-                self.cells[i].flags.remove(crate::cell::Flags::WIDE_SPACER);
-                self.cells[i].c = ' ';
+            if (wide && (i + 1 >= len || !self.cells[i + 1].is_wide_spacer()))
+                || (spacer && (i == 0 || !self.cells[i - 1].is_wide_char()))
+            {
+                self.cells[i] = Cell::blank_with_bg(bg);
+                self.clear_extras_at(i);
+                self.set_link(i, None);
             }
         }
     }
@@ -165,6 +169,8 @@ impl Row {
 
     /// Shift extras at columns >= `from` by `delta` (used by insert/delete).
     pub fn shift_extras(&mut self, from: usize, delta: isize, cols: usize) {
+        self.extras
+            .retain(|e| (e.col as usize) < from || (e.col as isize + delta) < cols as isize);
         for e in self.extras.iter_mut() {
             if e.col as usize >= from {
                 let new = (e.col as isize) + delta;
@@ -314,6 +320,8 @@ impl Row {
     }
 
     pub fn shift_links(&mut self, from: usize, delta: isize, cols: usize) {
+        self.links
+            .retain(|(c, _)| (*c as usize) < from || (*c as isize + delta) < cols as isize);
         for (c, _) in self.links.iter_mut() {
             if *c as usize >= from {
                 let new = (*c as isize) + delta;

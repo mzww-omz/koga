@@ -38,73 +38,104 @@ impl Default for SearchOptions {
     }
 }
 
-/// A logical line: text of a row plus its wrapped continuations.
-struct LogicalLine {
-    text: String,
-    start_line: Line,
-    end_line: Line,
+/// Stream physical rows, retaining only a possible match prefix across wraps.
+pub struct Scanner {
+    needle: String,
+    insensitive: bool,
+    limit: usize,
+    matches: Vec<Match>,
+    pending: String,
+    points: Vec<Point>,
 }
 
-fn logical_lines(grid: &Grid) -> Vec<LogicalLine> {
-    let mut out: Vec<LogicalLine> = Vec::new();
-    for (line, row) in grid.iter_all() {
-        let prev_wrapped = grid
-            .line(line.offset(-1))
-            .map(|r| r.wrapped)
-            .unwrap_or(false);
-        let text = row.text();
-        let trimmed = text.trim_end();
-        match out.last_mut() {
-            Some(cur) if prev_wrapped => {
-                cur.text.push_str(trimmed);
-                cur.end_line = line;
-                continue;
-            }
-            _ => {}
-        }
-        out.push(LogicalLine {
-            text: trimmed.to_string(),
-            start_line: line,
-            end_line: line,
-        });
-    }
-    out
-}
-
-/// Build the byte-offset -> cell map for one logical line, walking its
-/// rows once. Built lazily: only for lines that contain a match.
-fn cell_map(grid: &Grid, logical: &LogicalLine) -> Vec<(Line, usize)> {
-    let mut cells = Vec::with_capacity(logical.text.len());
-    let mut line = logical.start_line;
-    while let Some(row) = grid.line(line) {
-        let has_extras = !row.extras().is_empty();
-        let mut col = 0usize;
-        while col < row.len() {
-            let cell = row.cell(col);
-            if cell.is_wide_spacer() {
-                col += 1;
-                continue;
-            }
-            if has_extras {
-                for c in row.cluster_at(col) {
-                    for _ in 0..c.len_utf8() {
-                        cells.push((line, col));
-                    }
-                }
+impl Scanner {
+    pub fn new(needle: &str, insensitive: bool, limit: usize) -> Self {
+        Self {
+            needle: if insensitive {
+                needle.to_lowercase()
             } else {
-                for _ in 0..cell.c.len_utf8() {
-                    cells.push((line, col));
+                needle.to_owned()
+            },
+            insensitive,
+            limit,
+            matches: Vec::new(),
+            pending: String::new(),
+            points: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, line: Line, row: &crate::Row) -> bool {
+        if self.needle.is_empty() || self.matches.len() >= self.limit {
+            return false;
+        }
+        let mut text = std::mem::take(&mut self.pending);
+        for (col, cell) in row.cells().iter().enumerate() {
+            if cell.is_wide_spacer() {
+                continue;
+            }
+            if row.extras().is_empty() {
+                text.push(cell.c);
+            } else {
+                text.extend(row.cluster_at(col));
+            }
+        }
+        if !row.wrapped {
+            text.truncate(text.trim_end().len());
+        }
+        if self.insensitive {
+            text = text.to_lowercase();
+        }
+        if text.contains(&self.needle) || row.wrapped {
+            for (col, cell) in row.cells().iter().enumerate() {
+                if cell.is_wide_spacer() {
+                    continue;
+                }
+                if !self.insensitive && row.extras().is_empty() {
+                    self.points.extend(std::iter::repeat_n(
+                        Point::new(line, col),
+                        cell.c.len_utf8(),
+                    ));
+                    continue;
+                }
+                for ch in row.cluster_at(col) {
+                    let len = if self.insensitive {
+                        ch.to_lowercase().map(char::len_utf8).sum()
+                    } else {
+                        ch.len_utf8()
+                    };
+                    self.points
+                        .extend(std::iter::repeat_n(Point::new(line, col), len));
                 }
             }
-            col += if cell.is_wide_char() { 2 } else { 1 };
+            let mut offset = 0;
+            for (start, _) in text.match_indices(&self.needle) {
+                offset = start + self.needle.len();
+                self.matches.push(Match {
+                    start: self.points[start],
+                    end: self.points[offset - 1],
+                });
+                if self.matches.len() == self.limit {
+                    return false;
+                }
+            }
+            if row.wrapped {
+                let mut keep = offset.max(text.len().saturating_sub(self.needle.len() - 1));
+                while !text.is_char_boundary(keep) {
+                    keep += 1;
+                }
+                self.pending.push_str(&text[keep..]);
+                self.points.truncate(text.len());
+                self.points.drain(..keep);
+                return true;
+            }
         }
-        if line == logical.end_line {
-            break;
-        }
-        line = line.offset(1);
+        self.points.clear();
+        true
     }
-    cells.truncate(logical.text.len());
-    cells
+
+    pub fn finish(self) -> Vec<Match> {
+        self.matches
+    }
 }
 
 /// Find all matches of `needle` in the grid (history + screen).
@@ -122,59 +153,13 @@ pub fn find_all_limited(
     case_insensitive: bool,
     limit: usize,
 ) -> Vec<Match> {
-    if needle.is_empty() || limit == 0 {
-        return Vec::new();
-    }
-    let needle_cmp = if case_insensitive {
-        needle.to_lowercase()
-    } else {
-        needle.to_string()
-    };
-    let mut results = Vec::new();
-    for logical in logical_lines(grid) {
-        if logical.text.is_empty() {
-            continue;
-        }
-        // Avoid cloning when case-sensitive: search the &str directly.
-        let haystack_owned;
-        let haystack: &str = if case_insensitive {
-            haystack_owned = logical.text.to_lowercase();
-            &haystack_owned
-        } else {
-            &logical.text
-        };
-        // Collect byte ranges first; build the cell map only if this
-        // line actually matched (once per line, not once per match).
-        let mut ranges: Vec<(usize, usize)> = Vec::new();
-        let mut start = 0usize;
-        while start <= haystack.len() {
-            let Some(pos) = haystack[start..].find(&needle_cmp) else {
-                break;
-            };
-            let abs = start + pos;
-            let end = abs + needle_cmp.len();
-            ranges.push((abs, end));
-            start = end.max(abs + 1);
-        }
-        if ranges.is_empty() {
-            continue;
-        }
-        let cells = cell_map(grid, &logical);
-        for (abs, end) in ranges {
-            let start_cell = cells.get(abs).copied();
-            let end_cell = cells.get(end.saturating_sub(1)).copied().or(start_cell);
-            if let (Some((sl, sc)), Some((el, ec))) = (start_cell, end_cell) {
-                results.push(Match {
-                    start: Point::new(sl, sc),
-                    end: Point::new(el, ec),
-                });
-                if results.len() >= limit {
-                    return results;
-                }
-            }
+    let mut scanner = Scanner::new(needle, case_insensitive, limit);
+    for (line, row) in grid.iter_all() {
+        if !scanner.push(line, row) {
+            break;
         }
     }
-    results
+    scanner.finish()
 }
 
 /// Find the next match from `from`, in the given direction.
@@ -296,6 +281,23 @@ mod tests {
         let matches = find_all(t.grid(), "世界", false);
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].start, Point::new(Line(0), 4)); // a=0 世=1-2 b=3 世=4-5
+    }
+
+    #[test]
+    fn lowercase_expansion_keeps_cell_positions() {
+        let t = term_with(&["İ界X"]);
+        let hits = find_all(t.grid(), "x", true);
+        assert_eq!(hits[0].start.col, 3);
+    }
+
+    #[test]
+    fn wrapped_spaces_preserve_offsets() {
+        let mut t = Terminal::new(4, 2, 0);
+        for c in "ab  cd".chars() {
+            t.print(c);
+        }
+        let hits = find_all(t.grid(), "b  c", false);
+        assert_eq!(hits[0].end, Point::new(Line(1), 0));
     }
 
     #[test]

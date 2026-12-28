@@ -211,8 +211,10 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
                         "cursor",
                         &format!(
                             "({}, {}) -> ({}, {})",
-                            cursor_before.line.0, cursor_before.col,
-                            cursor_after.line.0, cursor_after.col
+                            cursor_before.line.0,
+                            cursor_before.col,
+                            cursor_after.line.0,
+                            cursor_after.col
                         ),
                     );
                 }
@@ -222,7 +224,14 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
             let response = term.take_response();
             if !response.is_empty() {
                 if let Some(d) = diag.as_mut() {
-                    d.record("response", &format!("{} bytes: {:02x?}", response.len(), &response[..response.len().min(32)]));
+                    d.record(
+                        "response",
+                        &format!(
+                            "{} bytes: {:02x?}",
+                            response.len(),
+                            &response[..response.len().min(32)]
+                        ),
+                    );
                 }
                 let _ = writer.write_all(&response);
                 let _ = writer.flush();

@@ -139,10 +139,7 @@ pub fn dump_state_json(term: &Terminal) -> String {
         "  \"active_grid\": \"{:?}\",\n",
         term.active_grid_kind()
     ));
-    out.push_str(&format!(
-        "  \"pending_wrap\": {},\n",
-        term.pending_wrap()
-    ));
+    out.push_str(&format!("  \"pending_wrap\": {},\n", term.pending_wrap()));
     out.push_str(&format!(
         "  \"history_size\": {},\n",
         term.grid().history_size()

@@ -58,6 +58,8 @@ mod macos;
 
 /// User events delivered through the event loop proxy.
 enum UserEvent {
+    SearchBatch(u64, u64, usize, Box<koga_core::search::Scanner>),
+    SearchDone(u64, u64, Vec<koga_core::search::Match>),
     /// PTY output chunk from a tab's reader thread. Empty bytes are a
     /// pure wakeup (drain the tab's channel).
     PtyChunk(u64, Vec<u8>),
@@ -181,9 +183,9 @@ struct Tab {
     scroll_offset: usize,
     ime: ImeComposition,
     search: Option<SearchState>,
+    search_generation: u64,
     dirty: bool,
-    modify_other_keys: u8,
-    kitty_flags: u16,
+    sync_started: Option<Instant>,
 }
 
 /// Per-tab scrollback search state (the GUI side of the search UI).
@@ -201,9 +203,36 @@ struct SearchState {
 const SEARCH_MATCH_CAP: usize = 1000;
 
 impl Tab {
+    fn restart_search(&mut self, proxy: &EventLoopProxy<UserEvent>) {
+        let Some(state) = self.search.as_mut() else {
+            return;
+        };
+        self.search_generation += 1;
+        state.matches.clear();
+        state.current = None;
+        state.capped = false;
+        if !state.query.is_empty() {
+            let scanner = koga_core::search::Scanner::new(
+                &state.query,
+                state.case_insensitive,
+                SEARCH_MATCH_CAP + 1,
+            );
+            let _ = proxy.send_event(UserEvent::SearchBatch(
+                self.id,
+                self.search_generation,
+                0,
+                Box::new(scanner),
+            ));
+        }
+    }
+
     fn write_input(&mut self, bytes: &[u8]) {
         use std::io::Write;
-        let _ = self.pty_writer.write_all(bytes);
+        match self.pty_writer.write_all(bytes) {
+            Ok(()) if diag::trace_input() => eprintln!("tab={} TX {:02x?}", self.id, bytes),
+            Err(error) => eprintln!("PTY write failed: {error}"),
+            _ => {}
+        }
         let _ = self.pty_writer.flush();
     }
 }
@@ -411,8 +440,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     // computation below — and the resize event that follows — yields
     // exactly cols x rows (cell >= 1px keeps the floor exact).
     let target_w = (options.cols as f32 * metrics.cell_width + pad_x * 2.0).ceil() as u32;
-    let target_h =
-        (options.rows as f32 * metrics.cell_height + pad_y * 2.0 + bar_h).ceil() as u32;
+    let target_h = (options.rows as f32 * metrics.cell_height + pad_y * 2.0 + bar_h).ceil() as u32;
     if size.width != target_w || size.height != target_h {
         diag!(
             "resize window to fit {}x{} grid: {}x{} -> {}x{}",
@@ -547,6 +575,30 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         }
                     }
                 }
+                Event::UserEvent(UserEvent::SearchBatch(id, generation, start, scanner)) => {
+                    if let Some(idx) = app.tab_index_by_id(id) {
+                        app.search_batch(idx, generation, start, scanner);
+                    }
+                }
+                Event::UserEvent(UserEvent::SearchDone(id, generation, mut matches)) => {
+                    if let Some(idx) = app.tab_index_by_id(id) {
+                        let tab = &mut app.tabs[idx];
+                        if let Some(state) = tab
+                            .search
+                            .as_mut()
+                            .filter(|_| tab.search_generation == generation)
+                        {
+                            state.capped = matches.len() > SEARCH_MATCH_CAP;
+                            matches.truncate(SEARCH_MATCH_CAP);
+                            state.current = (!matches.is_empty()).then_some(0);
+                            state.matches = matches;
+                            tab.dirty = true;
+                            if idx == app.active {
+                                app.window.request_redraw();
+                            }
+                        }
+                    }
+                }
                 Event::UserEvent(UserEvent::ChildExited(tab_id)) => {
                     app.close_tab_by_id(tab_id);
                 }
@@ -555,7 +607,9 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                 }
                 Event::UserEvent(UserEvent::Blink) => {
                     let tab = &app.tabs[app.active];
-                    if tab.term.cursor().style.blinking() && app.render_cfg.cursor_blinking {
+                    if tab.sync_started.is_some()
+                        || tab.term.cursor().style.blinking() && app.render_cfg.cursor_blinking
+                    {
                         app.window.request_redraw();
                     }
                 }
@@ -581,6 +635,13 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         }
                     }
                     WindowEvent::Focused(f) => {
+                        let tab = &mut app.tabs[app.active];
+                        if app.focused != f && tab.term.modes.focus_reporting {
+                            tab.write_input(if f { b"\x1b[I" } else { b"\x1b[O" });
+                        }
+                        if !f {
+                            tab.ime.preedit.clear();
+                        }
                         app.focused = f;
                         app.tabs[app.active].dirty = true;
                         app.window.request_redraw();
@@ -589,6 +650,9 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         app.modifiers = m.state();
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
+                        if diag::trace_input() {
+                            eprintln!("key {event:?}");
+                        }
                         if event.state == winit::event::ElementState::Pressed {
                             app.on_key(&event);
                         }
@@ -735,9 +799,9 @@ fn spawn_tab(
         scroll_offset: 0,
         ime: ImeComposition::default(),
         search: None,
+        search_generation: 0,
         dirty: true,
-        modify_other_keys: 0,
-        kitty_flags: 0,
+        sync_started: None,
     })
 }
 
@@ -925,6 +989,19 @@ impl App {
         }
         let tab = &mut self.tabs[idx];
         let events = tab.processor.feed(chunk, &mut tab.term);
+        if !tab.term.modes.synchronized_output && tab.sync_started.take().is_some() {
+            tab.dirty = true;
+        }
+        if diag::trace_input() {
+            let point = tab.term.cursor().point;
+            eprintln!(
+                "tab={} RX {:02x?} cursor={:?} row={:?}",
+                tab.id,
+                chunk,
+                point,
+                tab.term.grid().screen_line(point.line).text()
+            );
+        }
         for ev in events {
             use koga_protocol::performer::AppEvent;
             match ev {
@@ -968,6 +1045,9 @@ impl App {
             // the user is inspecting scrollback via the search UI.
             if tab.search.is_none() {
                 tab.scroll_offset = 0;
+            } else {
+                tab.scroll_offset = tab.scroll_offset.min(tab.term.grid().history_size());
+                tab.restart_search(&self.proxy);
             }
         }
     }
@@ -987,6 +1067,7 @@ impl App {
         // when it becomes active.
         for tab in &mut self.tabs {
             if tab.term.resize(cols, rows) {
+                tab.restart_search(&self.proxy);
                 let _ = tab.pty.resize(cols as u16, rows as u16);
             }
             tab.dirty = true;
@@ -1007,6 +1088,15 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        if tab.term.modes.synchronized_output {
+            let started = tab.sync_started.get_or_insert_with(Instant::now);
+            if started.elapsed() < Duration::from_millis(150) {
+                return;
+            }
+            tab.term.modes.synchronized_output = false;
+        }
+        tab.sync_started = None;
         let bar_h = self.tab_bar_height();
         let tab_bar = if bar_h > 0.0 {
             Some(koga_render::TabBar {
@@ -1298,8 +1388,8 @@ impl App {
         let tab = &mut self.tabs[self.active];
         let protocol = koga_input::keyboard_protocol(
             &tab.term.modes,
-            tab.modify_other_keys,
-            tab.kitty_flags,
+            tab.processor.modify_other_keys,
+            0,
             false,
         );
         if let Some(k) = key {
@@ -1359,7 +1449,9 @@ impl App {
                 {
                     let tab = &mut self.tabs[self.active];
                     if let Some(s) = &mut tab.search {
-                        s.query.pop();
+                        if let Some((last, _)) = tab.term.width_policy().segment(&s.query).last() {
+                            s.query.truncate(s.query.len() - last.len());
+                        }
                     }
                 }
                 self.run_search();
@@ -1386,32 +1478,46 @@ impl App {
         }
     }
 
-    /// Re-run the search after the query or options changed. The result
-    /// list is bounded by SEARCH_MATCH_CAP; the scan stops early once
-    /// the cap is exceeded.
     fn run_search(&mut self) {
-        {
-            let tab = &mut self.tabs[self.active];
-            let Some(s) = &mut tab.search else { return };
-            if s.query.is_empty() {
-                s.matches.clear();
-                s.current = None;
-                s.capped = false;
-            } else {
-                let mut matches = koga_core::search::find_all_limited(
-                    tab.term.grid(),
-                    &s.query,
-                    s.case_insensitive,
-                    SEARCH_MATCH_CAP + 1,
-                );
-                s.capped = matches.len() > SEARCH_MATCH_CAP;
-                matches.truncate(SEARCH_MATCH_CAP);
-                s.current = if matches.is_empty() { None } else { Some(0) };
-                s.matches = matches;
-            }
-            tab.dirty = true;
-        }
+        let tab = &mut self.tabs[self.active];
+        tab.restart_search(&self.proxy);
+        tab.dirty = true;
         self.window.request_redraw();
+    }
+
+    /// Copy a bounded batch on the event thread. Only the worker scans text.
+    /// Each batch must return through the event loop before the next starts.
+    fn search_batch(
+        &self,
+        idx: usize,
+        generation: u64,
+        start: usize,
+        mut scanner: Box<koga_core::search::Scanner>,
+    ) {
+        let tab = &self.tabs[idx];
+        if tab.search.is_none() || tab.search_generation != generation {
+            return;
+        }
+        let grid = tab.term.grid();
+        let end = (start + 256).min(grid.total_lines());
+        let rows: Vec<_> = (start..end)
+            .map(|abs| {
+                let line = grid.absolute_to_line(abs);
+                (line, grid.line(line).unwrap().clone())
+            })
+            .collect();
+        let last = end == grid.total_lines();
+        let id = tab.id;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let complete = rows.iter().any(|(line, row)| !scanner.push(*line, row));
+            let event = if complete || last {
+                UserEvent::SearchDone(id, generation, scanner.finish())
+            } else {
+                UserEvent::SearchBatch(id, generation, end, scanner)
+            };
+            let _ = proxy.send_event(event);
+        });
     }
 
     /// Move to the next/previous match, scrolling it into view when it
@@ -1446,11 +1552,7 @@ impl App {
     fn search_view(&self) -> Option<koga_render::SearchView> {
         let s = self.tabs[self.active].search.as_ref()?;
         Some(koga_render::SearchView {
-            ranges: s
-                .matches
-                .iter()
-                .map(|m| (m.start.line, m.start.col as u16, m.end.col as u16))
-                .collect(),
+            ranges: s.matches.clone(),
             current: s.current,
             query: s.query.clone(),
             total: s.matches.len(),
@@ -1460,6 +1562,9 @@ impl App {
     }
 
     fn on_ime(&mut self, ime: Ime) {
+        if diag::trace_input() {
+            eprintln!("ime {ime:?}");
+        }
         match ime {
             Ime::Enabled => {
                 self.ime_enabled = true;

@@ -115,6 +115,7 @@ struct ColorFace {
 }
 
 /// Color bitmap table format of a face.
+#[cfg_attr(not(feature = "color-emoji"), allow(dead_code))]
 enum ColorSource {
     /// CBDT/CBLC (Noto Color Emoji, Segoe UI Emoji).
     Cbdt(cbdt::CblcStrike),
@@ -235,9 +236,14 @@ impl FontSystem {
         // fontconfig is unavailable or the family is unknown to it.
         #[cfg(all(unix, not(target_os = "macos")))]
         if let Some(resolved) = fontconfig::resolve(family, bold, italic) {
-            if let Some(id) =
-                self.load_face_file(&resolved.file, resolved.index, &resolved.family, family, bold, italic)
-            {
+            if let Some(id) = self.load_face_file(
+                &resolved.file,
+                resolved.index,
+                &resolved.family,
+                family,
+                bold,
+                italic,
+            ) {
                 return Some(id);
             }
         }
@@ -261,7 +267,7 @@ impl FontSystem {
             data.clone(),
             fontdue::FontSettings {
                 collection_index: index,
-                ..fontdue::FontSettings::default()
+                ..Default::default()
             },
         )
         .ok()?;
@@ -375,67 +381,67 @@ impl FontSystem {
             // Fallback: any installed font covering the char, in
             // fontdb's order (non-fontconfig platforms).
             if result.is_none() {
-            let query = Query {
-                families: &[Family::Monospace, Family::SansSerif, Family::Serif],
-                ..Query::default()
-            };
-            let candidates: Vec<fontdb::ID> = self
-                .db
-                .faces()
-                .filter(|f| {
-                    f.families.iter().any(|(fam, _)| {
-                        self.db
-                            .query(&Query {
-                                families: &[Family::Name(fam)],
-                                ..Query::default()
-                            })
-                            .is_some()
+                let query = Query {
+                    families: &[Family::Monospace, Family::SansSerif, Family::Serif],
+                    ..Query::default()
+                };
+                let candidates: Vec<fontdb::ID> = self
+                    .db
+                    .faces()
+                    .filter(|f| {
+                        f.families.iter().any(|(fam, _)| {
+                            self.db
+                                .query(&Query {
+                                    families: &[Family::Name(fam)],
+                                    ..Query::default()
+                                })
+                                .is_some()
+                        })
                     })
-                })
-                .map(|f| f.id)
-                .collect();
-            let _ = query;
-            for fid in candidates {
-                let loaded = self.db.with_face_data(fid, |data, index| {
-                    let face = ttf_parser::Face::parse(data, index).ok()?;
-                    if face.glyph_index(c).is_some() {
-                        let fam = self
-                            .db
-                            .face(fid)
-                            .and_then(|f| f.families.first().map(|n| n.0.clone()))
-                            .unwrap_or_default();
-                        Some((data.to_vec(), index, fam))
-                    } else {
-                        None
-                    }
-                });
-                if let Some(Some((data, index, fam))) = loaded {
-                    let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
-                    if let Ok(fontdue) = fontdue::Font::from_bytes(
-                        data.clone(),
-                        fontdue::FontSettings {
-                            collection_index: index,
-                            ..fontdue::FontSettings::default()
-                        },
-                    ) {
-                        let face_id = self.faces.len();
-                        self.faces.push(Face {
-                            id: face_id,
-                            family: fam.clone(),
-                            bold,
-                            italic,
-                            data,
-                            index,
-                            fontdue,
-                        });
-                        self.face_index.insert((fam, bold, italic), face_id);
-                        result = Some(face_id);
-                        break;
+                    .map(|f| f.id)
+                    .collect();
+                let _ = query;
+                for fid in candidates {
+                    let loaded = self.db.with_face_data(fid, |data, index| {
+                        let face = ttf_parser::Face::parse(data, index).ok()?;
+                        if face.glyph_index(c).is_some() {
+                            let fam = self
+                                .db
+                                .face(fid)
+                                .and_then(|f| f.families.first().map(|n| n.0.clone()))
+                                .unwrap_or_default();
+                            Some((data.to_vec(), index, fam))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(Some((data, index, fam))) = loaded {
+                        let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
+                        if let Ok(fontdue) = fontdue::Font::from_bytes(
+                            data.clone(),
+                            fontdue::FontSettings {
+                                collection_index: index,
+                                ..Default::default()
+                            },
+                        ) {
+                            let face_id = self.faces.len();
+                            self.faces.push(Face {
+                                id: face_id,
+                                family: fam.clone(),
+                                bold,
+                                italic,
+                                data,
+                                index,
+                                fontdue,
+                            });
+
+                            result = Some(face_id);
+                            break;
+                        }
                     }
                 }
             }
         }
-            }
         self.char_face.insert(key, result);
         result
     }

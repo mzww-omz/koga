@@ -69,7 +69,7 @@ impl MetalSurface {
         layer.setFramebufferOnly(true);
         // Retina: contentsScale is in "points vs pixels" units; the
         // drawable size itself is always physical pixels.
-        layer.setContentsScale(scale_factor as f64);
+        layer.setContentsScale(scale_factor);
         layer.setDrawableSize(CGSize::new(width.max(1) as f64, height.max(1) as f64));
         // VSync: display-synchronized presentation (matches the GL
         // backend's SwapInterval::Wait(1)).

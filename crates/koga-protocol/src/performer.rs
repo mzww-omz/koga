@@ -66,7 +66,7 @@ pub struct Performer<'a, 'b> {
     /// lifetime: the sink borrow may outlive the per-chunk borrows.
     diag: Option<&'b mut (dyn crate::DiagSink + 'b)>,
     /// Last printed character, for REP (CSI b).
-    last_char: Option<char>,
+    pub(crate) last_char: Option<char>,
     /// modifyOtherKeys mode (xterm), accepted but limited.
     pub modify_other_keys: u8,
     /// Kitty keyboard flags (accepted; only flag 0 advertised).
@@ -444,16 +444,15 @@ impl<'a, 'b> Performer<'a, 'b> {
                 // XTVERSION: query terminal name and version.
                 // xterm: `DCS > | XTerm(390) ST`; kitty: `kitty(0.32.2)`.
                 if Self::param_or(params, 0, 0) == 0 {
-                    let resp = format!(
-                        "\x1bP>|koga({})\x1b\\",
-                        env!("CARGO_PKG_VERSION")
-                    );
+                    let resp = format!("\x1bP>|koga({})\x1b\\", env!("CARGO_PKG_VERSION"));
                     self.term.queue_response(resp.as_bytes());
                 }
             }
             (b'>', [], 'm') => {
                 // modifyOtherKeys: accept and store (input side is app-layer).
-                self.modify_other_keys = Self::param_or(params, 0, 0) as u8;
+                if Self::param_or(params, 0, 0) == 4 {
+                    self.modify_other_keys = Self::param_or(params, 1, 0).min(2) as u8;
+                }
             }
             (b'>', [], 'u') => {
                 // Kitty keyboard push: accept flags, advertise none.
@@ -479,42 +478,29 @@ impl<'a, 'b> Performer<'a, 'b> {
     fn dispatch_sgr(&mut self, params: &Params) {
         // vte yields one slice per semicolon-separated parameter, with
         // colon subparameters inside a slice. Extended colors in the
-        // semicolon form span MULTIPLE slices (38;5;196 is three
-        // slices), so single-element slices must be reassembled into
-        // one run and handed to sgr() together — its extended-color
-        // parsing looks ahead within the slice. (Previously each slice
-        // was dispatched separately, so 38;5;196 set the BLINK flag
-        // from the "5" and applied no color, and 38;2;r;g;b reset the
-        // pen via the "0" component — found by screenshot diff.)
-        let slices: Vec<&[u16]> = params.iter().collect();
-        if slices.is_empty() {
+        // semicolon form span multiple slices (38;5;196 is three), so
+        // keep scalar runs together for sgr()'s extended-color lookahead.
+        // Empty scalar parameters are zero, including inside a color
+        // operand; colon-form parameters are dispatched separately.
+        if params.is_empty() {
             // Empty SGR (CSI m) means reset.
             self.term.sgr(&[0]);
             return;
         }
-        let mut i = 0;
-        while i < slices.len() {
-            let sub = slices[i];
-            if sub.is_empty() {
-                self.term.sgr(&[0]);
-                i += 1;
-                continue;
-            }
-            if sub.len() > 1 {
-                // Colon form: one logical parameter with subparams.
+        let mut scalars: Vec<u16> = Vec::with_capacity(32);
+        for sub in params.iter() {
+            if sub.len() <= 1 {
+                scalars.push(sub.first().copied().unwrap_or(0));
+            } else {
+                if !scalars.is_empty() {
+                    self.term.sgr(&scalars);
+                    scalars.clear();
+                }
                 self.term.sgr_subparam(sub[0], &sub[1..]);
-                i += 1;
-                continue;
             }
-            // Semicolon form: gather the run of single-element slices
-            // (up to the next colon-form or empty slice) and dispatch
-            // it as one parameter list.
-            let start = i;
-            while i < slices.len() && slices[i].len() == 1 {
-                i += 1;
-            }
-            let flat: Vec<u16> = slices[start..i].iter().map(|sl| sl[0]).collect();
-            self.term.sgr(&flat);
+        }
+        if !scalars.is_empty() {
+            self.term.sgr(&scalars);
         }
     }
 
@@ -592,7 +578,10 @@ impl Perform for Performer<'_, '_> {
             .first()
             .map(|p| String::from_utf8_lossy(p).to_string())
             .unwrap_or_default();
-        self.diag("osc", &format!("{}{}", cmd, if bell_terminated { " BEL" } else { " ST" }));
+        self.diag(
+            "osc",
+            &format!("{}{}", cmd, if bell_terminated { " BEL" } else { " ST" }),
+        );
         self.handle_osc(params, bell_terminated);
     }
 
@@ -600,7 +589,14 @@ impl Perform for Performer<'_, '_> {
         let inter: String = intermediates.iter().map(|b| *b as char).collect();
         self.diag(
             "csi",
-            &format!("{}{}{} {}{}", if ignore { "!" } else { "" }, Self::diag_params(params), inter, action, ""),
+            &format!(
+                "{}{}{} {}{}",
+                if ignore { "!" } else { "" },
+                Self::diag_params(params),
+                inter,
+                action,
+                ""
+            ),
         );
         if ignore {
             return; // too many params/intermediates: drop safely
@@ -740,8 +736,7 @@ impl Perform for Performer<'_, '_> {
                 // remote window control).
                 match Self::param(params, 0) {
                     Some(18) => {
-                        let resp =
-                            format!("\x1b[8;{};{}t", self.term.rows(), self.term.cols());
+                        let resp = format!("\x1b[8;{};{}t", self.term.rows(), self.term.cols());
                         self.term.queue_response(resp.as_bytes());
                     }
                     Some(14) => {
@@ -791,7 +786,10 @@ impl Perform for Performer<'_, '_> {
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         let inter: String = intermediates.iter().map(|b| *b as char).collect();
-        self.diag("esc", &format!("{}{} 0x{byte:02x}", inter, if ignore { "!" } else { "" }));
+        self.diag(
+            "esc",
+            &format!("{}{} 0x{byte:02x}", inter, if ignore { "!" } else { "" }),
+        );
         if ignore {
             return;
         }

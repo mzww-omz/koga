@@ -46,7 +46,10 @@ extern "C" fn sigusr1_handler(_sig: i32) {
 #[cfg(unix)]
 pub fn install_snapshot_handler() {
     unsafe {
-        libc::signal(libc::SIGUSR1, sigusr1_handler as libc::sighandler_t);
+        libc::signal(
+            libc::SIGUSR1,
+            sigusr1_handler as *const () as libc::sighandler_t,
+        );
     }
 }
 
@@ -70,11 +73,11 @@ fn redact(text: &str) -> String {
     let mut out = text.to_string();
     // Common token formats.
     for (prefix, keep) in [
-        ("AKIA", 4),     // AWS access key id
-        ("ghp_", 4),     // GitHub PAT
+        ("AKIA", 4), // AWS access key id
+        ("ghp_", 4), // GitHub PAT
         ("github_pat_", 8),
-        ("sk-", 3),      // OpenAI-style keys
-        ("xoxb-", 5),    // Slack tokens
+        ("sk-", 3),   // OpenAI-style keys
+        ("xoxb-", 5), // Slack tokens
         ("xoxp-", 5),
         ("xoxa-", 5),
         ("xoxr-", 5),
@@ -99,7 +102,14 @@ fn redact(text: &str) -> String {
     }
     // password= / passwd= / secret= style assignments.
     let lower = out.to_lowercase();
-    for key in ["password=", "passwd=", "secret=", "token=", "api_key=", "apikey="] {
+    for key in [
+        "password=",
+        "passwd=",
+        "secret=",
+        "token=",
+        "api_key=",
+        "apikey=",
+    ] {
         while let Some(idx) = lower.find(key) {
             let val_start = idx + key.len();
             let val_end = out[val_start..]
@@ -195,7 +205,12 @@ impl DiagLog {
             .collect();
         self.record(
             direction,
-            &format!("{} bytes: {}{}", bytes.len(), escaped, if bytes.len() > n { "..." } else { "" }),
+            &format!(
+                "{} bytes: {}{}",
+                bytes.len(),
+                escaped,
+                if bytes.len() > n { "..." } else { "" }
+            ),
         );
     }
 
@@ -206,29 +221,51 @@ impl DiagLog {
             .append(true)
             .open(&self.path)?;
         writeln!(f, "# koga diagnostic log (Phase VII)")?;
-        writeln!(f, "# warning: may contain sensitive data; review before sharing")?;
+        writeln!(
+            f,
+            "# warning: may contain sensitive data; review before sharing"
+        )?;
         for ev in &self.events {
             writeln!(f, "{} {} {}", ev.t_millis, ev.kind, ev.detail)?;
         }
         if self.dropped > 0 {
-            writeln!(f, "# {} oldest events dropped (bounded buffer)", self.dropped)?;
+            writeln!(
+                f,
+                "# {} oldest events dropped (bounded buffer)",
+                self.dropped
+            )?;
         }
         Ok(())
     }
 
     /// Write an on-demand snapshot: recent events plus caller-provided
     /// terminal state. Returns the snapshot path.
-    pub fn write_snapshot(&self, state_json: &str, extra: &str) -> std::io::Result<std::path::PathBuf> {
+    pub fn write_snapshot(
+        &self,
+        state_json: &str,
+        extra: &str,
+    ) -> std::io::Result<std::path::PathBuf> {
         let ts = now_millis();
         let snap_path = self.path.with_extension(format!("snapshot-{ts}.json"));
         let mut f = std::fs::File::create(&snap_path)?;
         writeln!(f, "{{")?;
         writeln!(f, "  \"kind\": \"koga-diagnostic-snapshot\",")?;
-        writeln!(f, "  \"warning\": \"may contain sensitive data; review before sharing\",")?;
+        writeln!(
+            f,
+            "  \"warning\": \"may contain sensitive data; review before sharing\","
+        )?;
         writeln!(f, "  \"extra\": {},", json_string(extra))?;
         writeln!(f, "  \"recent_events\": [")?;
         let mut first = true;
-        for ev in self.events.iter().rev().take(200).collect::<Vec<_>>().into_iter().rev() {
+        for ev in self
+            .events
+            .iter()
+            .rev()
+            .take(200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
             if !first {
                 writeln!(f, ",")?;
             }

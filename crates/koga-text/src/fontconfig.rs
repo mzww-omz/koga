@@ -45,9 +45,11 @@ const GENERIC_ALIASES: &[&str] = &[
     "fangsong",
 ];
 
-fn cache() -> &'static Mutex<HashMap<(String, bool, bool), Option<ResolvedFont>>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, bool, bool), Option<ResolvedFont>>>> =
-        OnceLock::new();
+type CacheKey = (String, bool, bool);
+type ResolutionCache = HashMap<CacheKey, Option<ResolvedFont>>;
+
+fn cache() -> &'static Mutex<ResolutionCache> {
+    static CACHE: OnceLock<Mutex<ResolutionCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -147,12 +149,7 @@ fn resolve_uncached(family: &str, bold: bool, italic: bool) -> Option<ResolvedFo
     let text = String::from_utf8_lossy(&out.stdout);
     let mut lines = text.lines();
     // %{family} is a comma-separated list; the first entry is primary.
-    let matched_family = lines
-        .next()?
-        .split(',')
-        .next()?
-        .trim()
-        .to_string();
+    let matched_family = lines.next()?.split(',').next()?.trim().to_string();
     let file = PathBuf::from(lines.next()?.trim());
     let index: u32 = lines.next()?.trim().parse().ok()?;
     if matched_family.is_empty() || !file.is_file() {

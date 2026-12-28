@@ -18,6 +18,9 @@ use koga_core::selection::{Selection, SelectionKind};
 const DEJAVU: &str = "DejaVu Sans Mono";
 
 fn test_fs() -> Option<FontSystem> {
+    if cfg!(target_os = "macos") {
+        return Some(FontSystem::new("Menlo", &[], 16.0, 1.0));
+    }
     if !std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf").exists() {
         eprintln!("skipping: DejaVu Sans Mono not installed");
         return None;
@@ -440,7 +443,9 @@ fn dectcem_hides_cursor() {
 fn proc_rects(c: char, w: i32, h: i32) -> Vec<RenderItem> {
     let mut out = Vec::new();
     let color = Rgba::new(1.0, 1.0, 1.0, 1.0);
-    assert!(crate::boxes::procedural_cell(c, 0, 0, w, h, color, &mut out));
+    assert!(crate::boxes::procedural_cell(
+        c, 0, 0, w, h, color, &mut out
+    ));
     out
 }
 
@@ -448,9 +453,7 @@ fn rects_of(items: &[RenderItem]) -> Vec<(i32, i32, i32, i32)> {
     items
         .iter()
         .map(|i| match i {
-            RenderItem::Rect { x, y, w, h, .. } => {
-                (*x as i32, *y as i32, *w as i32, *h as i32)
-            }
+            RenderItem::Rect { x, y, w, h, .. } => (*x as i32, *y as i32, *w as i32, *h as i32),
             _ => panic!("non-rect item"),
         })
         .collect()
@@ -462,7 +465,11 @@ fn procedural_horizontal_line_spans_full_width() {
     let r = rects_of(&proc_rects('\u{2500}', 10, 19));
     let min_x = r.iter().map(|v| v.0).min().unwrap();
     let max_x = r.iter().map(|v| v.0 + v.2).max().unwrap();
-    assert_eq!((min_x, max_x), (0, 10), "line must span edge to edge: {r:?}");
+    assert_eq!(
+        (min_x, max_x),
+        (0, 10),
+        "line must span edge to edge: {r:?}"
+    );
     // single light stroke: 1px thick, vertically centered
     assert!(r.iter().all(|v| v.3 == 1), "light line is 1px: {r:?}");
     assert!(r.iter().all(|v| v.1 >= 8 && v.1 <= 10), "centered: {r:?}");
@@ -472,8 +479,14 @@ fn procedural_horizontal_line_spans_full_width() {
 fn procedural_corner_connects_to_edges() {
     // ┌ : arm to the right edge and to the bottom edge.
     let r = rects_of(&proc_rects('\u{250C}', 10, 19));
-    assert!(r.iter().any(|v| v.0 + v.2 == 10), "reaches right edge: {r:?}");
-    assert!(r.iter().any(|v| v.1 + v.3 == 19), "reaches bottom edge: {r:?}");
+    assert!(
+        r.iter().any(|v| v.0 + v.2 == 10),
+        "reaches right edge: {r:?}"
+    );
+    assert!(
+        r.iter().any(|v| v.1 + v.3 == 19),
+        "reaches bottom edge: {r:?}"
+    );
     assert!(!r.iter().any(|v| v.0 == 0 && v.2 > 5), "no left arm: {r:?}");
 }
 
@@ -490,7 +503,11 @@ fn procedural_shade_light_coverage() {
     let covered: i32 = rects_of(&items).iter().map(|v| v.2 * v.3).sum();
     let total = 10 * 19;
     let pct = covered * 100 / total;
-    assert!((20..=30).contains(&pct), "░ coverage {pct}% (items {})", items.len());
+    assert!(
+        (20..=30).contains(&pct),
+        "░ coverage {pct}% (items {})",
+        items.len()
+    );
 }
 
 #[test]
@@ -504,14 +521,29 @@ fn procedural_double_line_has_gap() {
 fn procedural_coverage_set_matches_dispatch() {
     // Every is_procedural char must be handled by procedural_cell, and
     // uncovered variants (arcs, dashed, diagonals, mixed) must not be.
-    for c in ['\u{2500}', '\u{253C}', '\u{254B}', '\u{2550}', '\u{255D}', '\u{2574}',
-              '\u{2580}', '\u{2588}', '\u{2591}', '\u{2593}', '\u{259F}'] {
+    for c in [
+        '\u{2500}', '\u{253C}', '\u{254B}', '\u{2550}', '\u{255D}', '\u{2574}', '\u{2580}',
+        '\u{2588}', '\u{2591}', '\u{2593}', '\u{259F}',
+    ] {
         assert!(crate::boxes::is_procedural(c), "{c:?} should be procedural");
         let mut out = Vec::new();
-        assert!(crate::boxes::procedural_cell(c, 0, 0, 10, 19, Rgba::new(1.0,1.0,1.0,1.0), &mut out));
+        assert!(crate::boxes::procedural_cell(
+            c,
+            0,
+            0,
+            10,
+            19,
+            Rgba::new(1.0, 1.0, 1.0, 1.0),
+            &mut out
+        ));
     }
-    for c in ['\u{256D}', '\u{2504}', '\u{2571}', '\u{2552}', '\u{257C}', 'A'] {
-        assert!(!crate::boxes::is_procedural(c), "{c:?} should fall back to font");
+    for c in [
+        '\u{256D}', '\u{2504}', '\u{2571}', '\u{2552}', '\u{257C}', 'A',
+    ] {
+        assert!(
+            !crate::boxes::is_procedural(c),
+            "{c:?} should fall back to font"
+        );
     }
 }
 
@@ -520,25 +552,28 @@ fn procedural_coverage_set_matches_dispatch() {
 /// U+2599–U+259F shapes permuted; caught by screenshot diff vs kitty.
 #[test]
 fn procedural_quadrant_mapping_matches_unicode() {
+    type Quadrants = (bool, bool, bool, bool);
     // (codepoint, expected quadrants as (UL,UR,LL,LR))
-    let cases: &[(char, (bool, bool, bool, bool))] = &[
-        ('\u{2596}', (false, false, true, false)),  // ▖ lower left
-        ('\u{2597}', (false, false, false, true)),  // ▗ lower right
-        ('\u{2598}', (true, false, false, false)),  // ▘ upper left
-        ('\u{2599}', (true, false, true, true)),    // ▙ UL+LL+LR
-        ('\u{259A}', (true, false, false, true)),   // ▚ UL+LR
-        ('\u{259B}', (true, true, true, false)),    // ▛ UL+UR+LL
-        ('\u{259C}', (true, true, false, true)),    // ▜ UL+UR+LR
-        ('\u{259D}', (false, true, false, false)),  // ▝ upper right
-        ('\u{259E}', (false, true, true, false)),   // ▞ UR+LL
-        ('\u{259F}', (false, true, true, true)),    // ▟ UR+LL+LR
+    let cases: &[(char, Quadrants)] = &[
+        ('\u{2596}', (false, false, true, false)), // ▖ lower left
+        ('\u{2597}', (false, false, false, true)), // ▗ lower right
+        ('\u{2598}', (true, false, false, false)), // ▘ upper left
+        ('\u{2599}', (true, false, true, true)),   // ▙ UL+LL+LR
+        ('\u{259A}', (true, false, false, true)),  // ▚ UL+LR
+        ('\u{259B}', (true, true, true, false)),   // ▛ UL+UR+LL
+        ('\u{259C}', (true, true, false, true)),   // ▜ UL+UR+LR
+        ('\u{259D}', (false, true, false, false)), // ▝ upper right
+        ('\u{259E}', (false, true, true, false)),  // ▞ UR+LL
+        ('\u{259F}', (false, true, true, true)),   // ▟ UR+LL+LR
     ];
     for (c, (eul, eur, ell, elr)) in cases {
         let items = proc_rects(*c, 10, 19);
         let rects = rects_of(&items);
         // quadrant geometry at 10x19: left=5, right=5, upper=9, lower=10
         let has = |qx: i32, qy: i32, qw: i32, qh: i32| {
-            rects.iter().any(|(x, y, w, h)| *x == qx && *y == qy && *w == qw && *h == qh)
+            rects
+                .iter()
+                .any(|(x, y, w, h)| *x == qx && *y == qy && *w == qw && *h == qh)
         };
         let ul = has(0, 0, 5, 9);
         let ur = has(5, 0, 5, 9);
@@ -573,4 +608,32 @@ fn procedural_halves_tile_exactly() {
             assert_eq!(aw + bw, 10, "halves must cover the cell width");
         }
     }
+}
+
+#[test]
+fn concealed_cells_do_not_emit_glyphs() {
+    let Some(mut fs) = test_fs() else { return };
+    let mut t = Terminal::new(8, 2, 0);
+    t.sgr(&[8]);
+    type_str(&mut t, "secret");
+    t.sgr(&[28]);
+    t.print('X');
+    let scene = build_scene(&t, &mut fs, &RenderConfig::default(), &view());
+    assert_eq!(scene.glyph_count(), 1);
+}
+
+#[test]
+fn wrapped_search_highlights_both_rows() {
+    let Some(mut fs) = test_fs() else { return };
+    let mut t = Terminal::new(4, 3, 0);
+    type_str(&mut t, "abcdef");
+    let mut v = view();
+    v.search = Some(SearchView {
+        ranges: koga_core::search::find_all(t.grid(), "cde", false),
+        total: 1,
+        ..Default::default()
+    });
+    let cfg = RenderConfig::default();
+    let scene = build_scene(&t, &mut fs, &cfg, &v);
+    assert_eq!(scene.items.iter().filter(|item| matches!(item, RenderItem::Rect { color, .. } if *color == cfg.selection_background)).count(), 3);
 }

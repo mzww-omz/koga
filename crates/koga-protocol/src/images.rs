@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(base64_decode(b"AA==").unwrap(), vec![0]);
         assert_eq!(base64_decode(b"//8=").unwrap(), vec![0xFF, 0xFF]);
         assert!(base64_decode(b"!!!").is_none());
-        assert!(base64_decode(b"aGVsbG8").is_none() || true); // unpadded tolerated
+        assert_eq!(base64_decode(b"aGVsbG8").unwrap(), b"hello");
         assert_eq!(
             base64_decode(b"a G Vs\nbG8=").unwrap(),
             b"hello",

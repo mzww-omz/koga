@@ -747,7 +747,8 @@ fn alt_1047_exit_carries_cursor_and_preserves_content() {
     assert_eq!(t.cursor().point.col, 3);
     t.set_mode_dec(1047, false);
     assert_eq!(
-        t.cursor().point.col, 3,
+        t.cursor().point.col,
+        3,
         "1047 exit must carry the cursor, not restore the primary one"
     );
     // Alt content persists across the switch.
@@ -778,5 +779,56 @@ fn alt_1048_saves_and_restores_cursor_only() {
     t.set_mode_dec(1048, false);
     assert_eq!(t.cursor().point.col, 2);
     assert_eq!(t.cursor().point.line.0, 0);
-    assert_eq!(t.active_grid_kind(), GridKind::Primary, "1048 never switches grids");
+    assert_eq!(
+        t.active_grid_kind(),
+        GridKind::Primary,
+        "1048 never switches grids"
+    );
+}
+
+#[test]
+fn scrolling_and_line_edits_fill_with_current_background() {
+    let mut t = term(8, 3);
+    let bg = Color::Spec(crate::color::Rgb::new(12, 34, 56));
+    t.cursor.pen.bg = bg;
+    t.goto(2, 0);
+    t.linefeed();
+    assert!(t
+        .grid()
+        .screen_line(Line(2))
+        .cells()
+        .iter()
+        .all(|c| c.bg == bg));
+    t.goto(0, 0);
+    t.reverse_linefeed();
+    assert_eq!(t.grid().screen_line(Line(0)).cell(0).bg, bg);
+    t.goto(1, 0);
+    t.insert_lines(1);
+    assert_eq!(t.grid().screen_line(Line(1)).cell(0).bg, bg);
+    t.delete_lines(1);
+    assert_eq!(t.grid().screen_line(Line(2)).cell(0).bg, bg);
+}
+
+#[test]
+fn editing_wide_and_combining_cells_removes_orphaned_content() {
+    for edit in [
+        Terminal::delete_chars,
+        Terminal::erase_chars,
+        Terminal::insert_blank,
+    ] {
+        let mut t = term(8, 2);
+        type_str(&mut t, "界\u{301}x");
+        t.goto_col(1);
+        edit(&mut t, 1);
+        let row = t.grid().screen_line(Line(0));
+        assert_eq!(row.cell(0).c, ' ');
+        assert!(row.extras().is_empty());
+    }
+    let mut t = term(4, 2);
+    type_str(&mut t, "a\u{301}bcx\u{301}");
+    t.goto_col(0);
+    t.delete_chars(1);
+    assert_eq!(row_text(&t, 0), "bcx\u{301}");
+    t.insert_blank(2);
+    assert_eq!(row_text(&t, 0), "  bc");
 }

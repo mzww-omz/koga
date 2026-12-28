@@ -450,7 +450,9 @@ impl Terminal {
         self.pending_wrap = false;
         let region = self.scroll_region();
         if self.cursor.point.line == region.end {
-            self.grid_mut().scroll_up(region.start, region.end, 1);
+            let bg = self.cursor.pen.bg;
+            self.grid_mut()
+                .scroll_up_with_bg(region.start, region.end, 1, bg);
             self.damage_all();
         } else if self.cursor.point.line.0 < self.rows as isize - 1 {
             self.cursor.point.line = self.cursor.point.line.offset(1);
@@ -466,7 +468,9 @@ impl Terminal {
         self.pending_wrap = false;
         let region = self.scroll_region();
         if self.cursor.point.line == region.start {
-            self.grid_mut().scroll_down(region.start, region.end, 1);
+            let bg = self.cursor.pen.bg;
+            self.grid_mut()
+                .scroll_down_with_bg(region.start, region.end, 1, bg);
             self.damage_all();
         } else if self.cursor.point.line.0 > 0 {
             self.cursor.point.line = self.cursor.point.line.offset(-1);
@@ -576,32 +580,17 @@ impl Terminal {
         let link = self.current_link;
         {
             let row = self.grid_mut().screen_line_mut(line);
-            // Clear a wide char that we are overwriting halfway.
-            if col > 0 && row.cell(col).is_wide_spacer() {
-                row.cell_mut(col - 1).flags.remove(Flags::WIDE_CHAR);
-                row.cell_mut(col - 1).c = ' ';
-            }
-            if col + 1 < cols && row.cell(col + 1).is_wide_spacer() {
-                // Overwriting the first half of a wide char.
-                row.cell_mut(col + 1).flags.remove(Flags::WIDE_SPACER);
-                row.cell_mut(col + 1).c = ' ';
-            }
-            if col > 0 && row.cell(col - 1).is_wide_char() && row.cell(col).is_wide_spacer() {
-                row.cell_mut(col - 1).flags.remove(Flags::WIDE_CHAR);
-                row.cell_mut(col - 1).c = ' ';
-                row.cell_mut(col).flags.remove(Flags::WIDE_SPACER);
-            }
-            // A wide write also clobbers cell(col + 1); if that cell was
-            // the FIRST half of an existing wide pair, the pair's spacer
-            // at col + 2 would be left orphaned (found by fuzzing).
-            // Clear it as well.
-            if width == 2
-                && col + 2 < cols
-                && row.cell(col + 1).is_wide_char()
-                && row.cell(col + 2).is_wide_spacer()
-            {
-                row.cell_mut(col + 2).flags.remove(Flags::WIDE_SPACER);
-                row.cell_mut(col + 2).c = ' ';
+            for target in col..col + width {
+                let partner = if row.cell(target).is_wide_spacer() && target > 0 {
+                    target - 1
+                } else if row.cell(target).is_wide_char() && target + 1 < cols {
+                    target + 1
+                } else {
+                    continue;
+                };
+                *row.cell_mut(partner) = Cell::blank_with_bg(pen.bg);
+                row.clear_extras_at(partner);
+                row.set_link(partner, None);
             }
 
             let mut cell = Cell::new(c, pen.fg, pen.bg);
@@ -798,7 +787,7 @@ impl Terminal {
         row.shift_links(col, count as isize, cols);
         row.clear_extras_range(col, col + count);
         row.clear_links_range(col, col + count);
-        row.clear_dangling_wide();
+        row.repair_wide(bg);
         self.damage_line(line);
     }
 
@@ -832,11 +821,13 @@ impl Terminal {
         for i in cols - count..cols {
             *row.cell_mut(i) = Cell::blank_with_bg(bg);
         }
+        row.clear_extras_range(col, col + count);
+        row.clear_links_range(col, col + count);
         row.shift_extras(col + count, -(count as isize), cols);
         row.shift_links(col + count, -(count as isize), cols);
         row.clear_extras_range(cols - count, cols);
         row.clear_links_range(cols - count, cols);
-        row.clear_dangling_wide();
+        row.repair_wide(bg);
         self.damage_line(line);
     }
 
@@ -861,7 +852,7 @@ impl Terminal {
         }
         row.clear_extras_range(col, col + count);
         row.clear_links_range(col, col + count);
-        row.clear_dangling_wide();
+        row.repair_wide(bg);
         self.damage_line(line);
     }
 
@@ -877,7 +868,8 @@ impl Terminal {
             return;
         }
         self.cursor.point.col = 0;
-        self.grid_mut().scroll_down(line, region.end, n);
+        let bg = self.cursor.pen.bg;
+        self.grid_mut().scroll_down_with_bg(line, region.end, n, bg);
         self.damage_all();
     }
 
@@ -893,7 +885,8 @@ impl Terminal {
             return;
         }
         self.cursor.point.col = 0;
-        self.grid_mut().scroll_up(line, region.end, n);
+        let bg = self.cursor.pen.bg;
+        self.grid_mut().scroll_up_with_bg(line, region.end, n, bg);
         self.damage_all();
     }
 
@@ -901,7 +894,9 @@ impl Terminal {
     pub fn scroll_up(&mut self, n: usize) {
         self.pending_wrap = false;
         let region = self.scroll_region();
-        self.grid_mut().scroll_up(region.start, region.end, n);
+        let bg = self.cursor.pen.bg;
+        self.grid_mut()
+            .scroll_up_with_bg(region.start, region.end, n, bg);
         self.damage_all();
     }
 
@@ -909,7 +904,9 @@ impl Terminal {
     pub fn scroll_down(&mut self, n: usize) {
         self.pending_wrap = false;
         let region = self.scroll_region();
-        self.grid_mut().scroll_down(region.start, region.end, n);
+        let bg = self.cursor.pen.bg;
+        self.grid_mut()
+            .scroll_down_with_bg(region.start, region.end, n, bg);
         self.damage_all();
     }
 
@@ -1035,7 +1032,7 @@ impl Terminal {
         }
         row.clear_extras_range(start, end);
         row.clear_links_range(start, end);
-        row.clear_dangling_wide();
+        row.repair_wide(bg);
         self.damage_line(line);
     }
 
@@ -1349,19 +1346,16 @@ impl Terminal {
                 if let Some(&mode) = sub.first() {
                     let color = match mode {
                         5 => sub.get(1).map(|n| Color::Indexed(*n as u8)),
-                        2 => {
-                            // 38:2:r:g:b (no color-space slot) or
-                            // 38:2:<space>:r:g:b (with slot, often
-                            // empty → vte delivers 0). Five or more
-                            // subparams means the slot is present.
-                            let off = if sub.len() >= 5 { 2 } else { 1 };
-                            match (sub.get(off), sub.get(off + 1), sub.get(off + 2)) {
-                                (Some(r), Some(g), Some(b)) => Some(Color::Spec(
-                                    crate::color::Rgb::new(*r as u8, *g as u8, *b as u8),
-                                )),
-                                _ => None,
-                            }
-                        }
+                        // 38:2:r:g:b (no color-space slot) or
+                        // 38:2:<space>:r:g:b (with slot, often empty,
+                        // which vte delivers as 0). Five or more
+                        // subparams means the slot is present.
+                        2 => match &sub[if sub.len() >= 5 { 2 } else { 1 }..] {
+                            [r, g, b, ..] => Some(Color::Spec(crate::color::Rgb::new(
+                                *r as u8, *g as u8, *b as u8,
+                            ))),
+                            _ => None,
+                        },
                         _ => None,
                     };
                     if let Some(color) = color {
@@ -1664,7 +1658,10 @@ impl Terminal {
 
     /// Current DECSCA protection state (for DECRQSS DECSCA responses).
     pub fn protection(&self) -> bool {
-        self.cursor.pen.flags.contains(crate::cell::Flags::PROTECTED)
+        self.cursor
+            .pen
+            .flags
+            .contains(crate::cell::Flags::PROTECTED)
     }
 }
 
@@ -1683,9 +1680,7 @@ fn push_color_params(params: &mut Vec<String>, color: &Color, base: u16) {
             }
         }
         Color::Indexed(n) => params.push(format!("{base};5;{n}")),
-        Color::Spec(rgb) => {
-            params.push(format!("{base};2;{};{};{}", rgb.r, rgb.g, rgb.b))
-        }
+        Color::Spec(rgb) => params.push(format!("{base};2;{};{};{}", rgb.r, rgb.g, rgb.b)),
     }
 }
 

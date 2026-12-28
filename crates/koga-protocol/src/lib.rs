@@ -41,6 +41,8 @@ pub struct Processor {
     kitty: images::KittyState,
     /// DCS accumulation (persists across feeds for split strings).
     dcs: DcsState,
+    last_char: Option<char>,
+    pub modify_other_keys: u8,
 }
 
 impl Processor {
@@ -86,9 +88,12 @@ impl Processor {
                 None => None,
             };
             if !clean.is_empty() {
-                let mut performer =
-                    Performer::new(term, &mut events, &mut self.dcs, seg_diag);
+                let mut performer = Performer::new(term, &mut events, &mut self.dcs, seg_diag);
+                performer.last_char = self.last_char;
+                performer.modify_other_keys = self.modify_other_keys;
                 self.parser.advance(&mut performer, &clean);
+                self.last_char = performer.last_char;
+                self.modify_other_keys = performer.modify_other_keys;
             }
             if let Some(payload) = apc {
                 if let Some(ref mut d) = diag {

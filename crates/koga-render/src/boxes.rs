@@ -122,20 +122,44 @@ fn double_corner(
     let x_end = ctx.x + ctx.w;
     let y_end = ctx.y + ctx.h;
     // Horizontal strokes (top = outer when down, bottom = outer when up).
-    let (h_outer_y, h_inner_y) = if down { (by, by + 2 * t) } else { (by + 2 * t, by) };
+    let (h_outer_y, h_inner_y) = if down {
+        (by, by + 2 * t)
+    } else {
+        (by + 2 * t, by)
+    };
     // Vertical strokes (left = outer when right, right = outer when left).
-    let (v_outer_x, v_inner_x) = if right { (bx, bx + 2 * t) } else { (bx + 2 * t, bx) };
+    let (v_outer_x, v_inner_x) = if right {
+        (bx, bx + 2 * t)
+    } else {
+        (bx + 2 * t, bx)
+    };
     // Outer horizontal: from the vertical band's outer edge to the arm edge.
-    let (hx0, hx1) = if right { (v_outer_x, x_end) } else { (ctx.x, v_outer_x + 3 * t) };
+    let (hx0, hx1) = if right {
+        (v_outer_x, x_end)
+    } else {
+        (ctx.x, v_outer_x + 3 * t)
+    };
     rect(out, hx0, h_outer_y, hx1 - hx0, t, color);
     // Outer vertical: from the horizontal band's outer edge to the arm edge.
-    let (vy0, vy1) = if down { (h_outer_y, y_end) } else { (ctx.y, h_outer_y + 3 * t) };
+    let (vy0, vy1) = if down {
+        (h_outer_y, y_end)
+    } else {
+        (ctx.y, h_outer_y + 3 * t)
+    };
     rect(out, v_outer_x, vy0, t, vy1 - vy0, color);
     // Inner horizontal: starts past the vertical band.
-    let (ix0, ix1) = if right { (bx + 3 * t, x_end) } else { (ctx.x, bx) };
+    let (ix0, ix1) = if right {
+        (bx + 3 * t, x_end)
+    } else {
+        (ctx.x, bx)
+    };
     rect(out, ix0, h_inner_y, ix1 - ix0, t, color);
     // Inner vertical: starts past the horizontal band.
-    let (iy0, iy1) = if down { (by + 3 * t, y_end) } else { (ctx.y, by) };
+    let (iy0, iy1) = if down {
+        (by + 3 * t, y_end)
+    } else {
+        (ctx.y, by)
+    };
     rect(out, v_inner_x, iy0, t, iy1 - iy0, color);
 }
 
@@ -220,12 +244,12 @@ pub fn procedural_cell(
         '\u{257A}' => single_arms(&ctx, th, false, false, false, true, color, out), // ╺
         '\u{257B}' => single_arms(&ctx, th, false, true, false, false, color, out), // ╻
         // ---- double lines and corners ----
-        '\u{2550}' => double_h(&ctx, t, color, out),                               // ═
-        '\u{2551}' => double_v(&ctx, t, color, out),                               // ║
-        '\u{2554}' => double_corner(&ctx, t, true, true, color, out),              // ╔
-        '\u{2557}' => double_corner(&ctx, t, false, true, color, out),             // ╗
-        '\u{255A}' => double_corner(&ctx, t, true, false, color, out),             // ╚
-        '\u{255D}' => double_corner(&ctx, t, false, false, color, out),            // ╝
+        '\u{2550}' => double_h(&ctx, t, color, out), // ═
+        '\u{2551}' => double_v(&ctx, t, color, out), // ║
+        '\u{2554}' => double_corner(&ctx, t, true, true, color, out), // ╔
+        '\u{2557}' => double_corner(&ctx, t, false, true, color, out), // ╗
+        '\u{255A}' => double_corner(&ctx, t, true, false, color, out), // ╚
+        '\u{255D}' => double_corner(&ctx, t, false, false, color, out), // ╝
         // ---- double tees and cross ----
         // Arm strokes attach flush to the through-band's edge; the arm
         // band is centered on the cell like double_h/double_v.
@@ -272,11 +296,11 @@ pub fn procedural_cell(
         // half blocks split upper/left = ceil, lower/right = floor;
         // quadrants split upper/left = floor; eighth blocks use floor
         // fractions. All choices tile seamlessly across cells.
-        '\u{2580}' => rect(out, x, y, w, h - h / 2, color),                   // ▀ upper half (ceil)
-        '\u{2584}' => rect(out, x, y + (h - h / 2), w, h / 2, color),         // ▄ lower half (floor)
-        '\u{2588}' => rect(out, x, y, w, h, color),                           // █ full
-        '\u{258C}' => rect(out, x, y, (w + 1) / 2, h, color),                 // ▌ left half (ceil)
-        '\u{2590}' => rect(out, x + (w + 1) / 2, y, w / 2, h, color),         // ▐ right half (floor)
+        '\u{2580}' => rect(out, x, y, w, h - h / 2, color), // ▀ upper half (ceil)
+        '\u{2584}' => rect(out, x, y + (h - h / 2), w, h / 2, color), // ▄ lower half (floor)
+        '\u{2588}' => rect(out, x, y, w, h, color),         // █ full
+        '\u{258C}' => rect(out, x, y, (w + 1) / 2, h, color), // ▌ left half (ceil)
+        '\u{2590}' => rect(out, x + (w + 1) / 2, y, w / 2, h, color), // ▐ right half (floor)
         '\u{2581}'..='\u{2587}' => {
             // ▁▂▃▄▅▆▇ lower n/8 blocks (n = 1..=7), floor fraction
             let n = c as i32 - 0x2580;
@@ -318,16 +342,38 @@ pub fn procedural_cell(
             let ll = |out: &mut Vec<RenderItem>| rect(out, x, y + qh_u, qw_l, qh_d, color);
             let lr = |out: &mut Vec<RenderItem>| rect(out, x + qw_l, y + qh_u, qw_r, qh_d, color);
             match c {
-                '\u{2596}' => ll(out),                              // ▖ lower left
-                '\u{2597}' => lr(out),                              // ▗ lower right
-                '\u{2598}' => ul(out),                              // ▘ upper left
-                '\u{2599}' => { ul(out); ll(out); lr(out); }        // ▙ UL+LL+LR
-                '\u{259A}' => { ul(out); lr(out); }                 // ▚ UL+LR
-                '\u{259B}' => { ul(out); ur(out); ll(out); }        // ▛ UL+UR+LL
-                '\u{259C}' => { ul(out); ur(out); lr(out); }        // ▜ UL+UR+LR
-                '\u{259D}' => ur(out),                              // ▝ upper right
-                '\u{259E}' => { ur(out); ll(out); }                 // ▞ UR+LL
-                _ => { ur(out); ll(out); lr(out); }                  // ▟ UR+LL+LR
+                '\u{2596}' => ll(out), // ▖ lower left
+                '\u{2597}' => lr(out), // ▗ lower right
+                '\u{2598}' => ul(out), // ▘ upper left
+                '\u{2599}' => {
+                    ul(out);
+                    ll(out);
+                    lr(out);
+                } // ▙ UL+LL+LR
+                '\u{259A}' => {
+                    ul(out);
+                    lr(out);
+                } // ▚ UL+LR
+                '\u{259B}' => {
+                    ul(out);
+                    ur(out);
+                    ll(out);
+                } // ▛ UL+UR+LL
+                '\u{259C}' => {
+                    ul(out);
+                    ur(out);
+                    lr(out);
+                } // ▜ UL+UR+LR
+                '\u{259D}' => ur(out), // ▝ upper right
+                '\u{259E}' => {
+                    ur(out);
+                    ll(out);
+                } // ▞ UR+LL
+                _ => {
+                    ur(out);
+                    ll(out);
+                    lr(out);
+                } // ▟ UR+LL+LR
             }
         }
         '\u{2591}' => shade(&ctx, 0, color, out), // ░

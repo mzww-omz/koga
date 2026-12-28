@@ -12,6 +12,7 @@ use objc2::runtime::ProtocolObject;
 use objc2::ClassType;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::CGSize;
+use objc2_core_graphics::{kCGColorSpaceSRGB, CGColorSpace};
 use objc2_metal::{
     MTLCreateSystemDefaultDevice, MTLDevice as _, MTLDrawable, MTLPixelFormat, MTLTexture as _,
 };
@@ -73,7 +74,16 @@ impl MetalSurface {
         // VSync: display-synchronized presentation (matches the GL
         // backend's SwapInterval::Wait(1)).
         layer.setDisplaySyncEnabled(true);
-        diag!("metal: layer pixelFormat=BGRA8Unorm drawable={}x{} contentsScale={} displaySync=true framebufferOnly=true",
+        // Interpret drawable values as sRGB. Without this, CAMetalLayer
+        // falls back to the window's color space (Display P3 on
+        // wide-gamut Macs), which would shift every configured color
+        // relative to the sRGB values used by the GL backend and the
+        // TOML config.
+        // SAFETY: kCGColorSpaceSRGB is a constant CFString exported by
+        // CoreGraphics; reading it is side-effect free.
+        let srgb = unsafe { CGColorSpace::with_name(Some(kCGColorSpaceSRGB)) };
+        layer.setColorspace(srgb.as_deref());
+        diag!("metal: layer pixelFormat=BGRA8Unorm colorspace=sRGB drawable={}x{} contentsScale={} displaySync=true framebufferOnly=true",
             width, height, scale_factor);
 
         view.setWantsLayer(true);

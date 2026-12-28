@@ -101,6 +101,60 @@ koga --config <(printf '[terminal]\nterm = "xterm-256color"\n')
   sent to the PTY; candidate window positioning follows the cursor cell.
   Inline candidate windows are basic in this alpha.
 
+## Metal implementation audit (static, pre-hardware)
+
+Audited against the Phase III checklist; items that can be verified
+without hardware were fixed, the rest are listed as unverified.
+
+Fixed after audit:
+
+- **Alpha blending parity** — both backends now use straight-alpha
+  "over" compositing with alpha factors `ONE / ONE_MINUS_SRC_ALPHA`
+  (GL: `glBlendFuncSeparate`; Metal: pipeline alpha blend factors).
+  Previously the alpha channel used `SRC_ALPHA`, which left
+  antialiased glyph edges with framebuffer alpha < 1; CAMetalLayer
+  (non-opaque by default) would have composited the desktop through
+  glyph edges on macOS. RGB factors are unchanged, so pixel colors are
+  identical on opaque displays.
+- **Layer color space** — the CAMetalLayer colorspace is now set to
+  sRGB explicitly. Without it, drawable values are interpreted in the
+  window's color space (Display P3 on wide-gamut Macs), shifting all
+  configured colors relative to the sRGB values used by the GL backend
+  and the TOML config.
+- **Texture upload row alignment** — image uploads pad rows to a
+  64-byte multiple (`bytesPerRow`), required by Apple-silicon Metal
+  validation for `replaceRegion`. The glyph atlas (1024px R8 rows) was
+  already aligned.
+- **CPU/GPU synchronization** — vertex buffers and textures use
+  `StorageModeShared`; unlike OpenGL, Metal does not rename or sync
+  these behind the application's back. In-flight command buffers are
+  now capped at 3, waiting for the oldest before the CPU reuses shared
+  resources, preventing frame N+1 from overwriting data frame N is
+  still reading.
+
+Checked and found correct:
+
+- Blending RGB factors, shader alpha conventions (straight alpha in
+  both backends), image texture format (RGBA8 both), clear-color
+  semantics, viewport/clip semantics, top-left origin convention.
+- Drawable lifetime (acquired, rendered, presented within one call;
+  nil `nextDrawable` skips the frame instead of blocking — correct for
+  occluded windows).
+- Object ownership via objc2 `Retained` (no manual retain/release; no
+  autorelease-pool-dependent patterns in koga code).
+- Main-thread usage: the Metal surface is only touched from the winit
+  event loop thread.
+- Buffer sizes/alignment for `setVertexBytes` (16-byte uniforms).
+
+Not verifiable without hardware (do not claim as verified):
+
+- Actual first-drawable/first-presentation behavior, presentation
+  timing and VSync feel, sleep/wake recovery, window occlusion
+  behavior, Retina backing-scale transitions, external-GPU and
+  Intel-iGPU driver quirks, and real-world frame pacing under load.
+- Use `scripts/diagnose-macos.sh` and `scripts/smoke-macos.sh` on the
+  target Mac; both report exactly which startup stage completed.
+
 ## Diagnostics (KOGA_DIAG=1)
 
 Set `KOGA_DIAG=1` in the environment to get a step-by-step startup trace

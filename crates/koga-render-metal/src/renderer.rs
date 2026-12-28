@@ -7,13 +7,13 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::ns_string;
 use objc2_metal::{
-    MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer as _,
-    MTLCommandEncoder as _, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable,
-    MTLLibrary as _, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
-    MTLVertexStepFunction, MTLViewport,
+    MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer,
+    MTLCommandBufferStatus, MTLCommandEncoder as _, MTLCommandQueue, MTLCreateSystemDefaultDevice,
+    MTLDevice, MTLDrawable, MTLLibrary as _, MTLLoadAction, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLVertexDescriptor, MTLVertexFormat, MTLVertexStepFunction, MTLViewport,
 };
 
 use koga_render::{
@@ -23,6 +23,20 @@ use koga_text::FontSystem;
 
 /// Initial vertex capacity of the streaming buffers.
 const INITIAL_CAPACITY_VERTICES: usize = 4096;
+
+/// Maximum number of committed-but-not-yet-completed command buffers.
+///
+/// The vertex buffers and atlas/image textures use `StorageModeShared`,
+/// so CPU writes are immediately visible to the GPU. Unlike OpenGL
+/// (whose driver renames or synchronizes buffers behind the app's
+/// back), Metal leaves this hazard to the application: without a bound
+/// on in-flight frames, frame N+1 could overwrite vertices or texels
+/// that frame N's command buffer is still reading. Capping in-flight
+/// frames at 3 (and waiting for the oldest before reusing shared
+/// resources) is the standard minimal synchronization; it costs nothing
+/// when the GPU keeps up, which is the normal case for terminal-sized
+/// frames.
+const MAX_IN_FLIGHT_FRAMES: usize = 3;
 
 /// Metal Shading Language source, compiled at runtime.
 ///
@@ -147,6 +161,8 @@ pub struct MetalRenderer {
     atlas_uploaded_writes: Vec<u64>,
     /// Uploaded image textures keyed by SceneImage id.
     image_textures: std::collections::HashMap<u64, Retained<ProtocolObject<dyn MTLTexture>>>,
+    /// Committed command buffers not yet known to have completed.
+    in_flight: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     width: u32,
     height: u32,
     /// Stats for diagnostics.
@@ -225,6 +241,7 @@ impl MetalRenderer {
             atlas_textures: Vec::new(),
             atlas_uploaded_writes: Vec::new(),
             image_textures: std::collections::HashMap::new(),
+            in_flight: Vec::new(),
             width: 1,
             height: 1,
             last_rect_vertices: 0,
@@ -300,12 +317,18 @@ impl MetalRenderer {
         unsafe {
             let ca = desc.colorAttachments().objectAtIndexedSubscript(0);
             ca.setPixelFormat(pixel_format);
-            // Match the GL backend's SRC_ALPHA, ONE_MINUS_SRC_ALPHA blending.
+            // Straight-alpha "over" compositing, matching the GL backend
+            // (glBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE,
+            // ONE_MINUS_SRC_ALPHA)). The alpha channel uses One rather than
+            // SourceAlpha so drawing over an opaque clear keeps the
+            // drawable alpha at exactly 1.0; otherwise antialiased glyph
+            // edges would get alpha < 1 and CAMetalLayer (non-opaque by
+            // default) would composite the desktop through them.
             ca.setBlendingEnabled(true);
             ca.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
             ca.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
             ca.setRgbBlendOperation(MTLBlendOperation::Add);
-            ca.setSourceAlphaBlendFactor(MTLBlendFactor::SourceAlpha);
+            ca.setSourceAlphaBlendFactor(MTLBlendFactor::One);
             ca.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
             ca.setAlphaBlendOperation(MTLBlendOperation::Add);
         }
@@ -347,6 +370,10 @@ impl MetalRenderer {
         target: &ProtocolObject<dyn MTLTexture>,
         drawable: &ProtocolObject<dyn MTLDrawable>,
     ) {
+        // Before touching any shared (CPU-visible) GPU resource, make
+        // sure earlier frames have released theirs.
+        self.wait_for_resource_slot();
+
         // Collect draw batches first (no Metal calls, no borrows held).
         let mut rect_verts: Vec<f32> = Vec::new();
         let mut glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
@@ -477,6 +504,7 @@ impl MetalRenderer {
         encoder.endEncoding();
         command_buffer.presentDrawable(drawable);
         command_buffer.commit();
+        self.in_flight.push(command_buffer.clone());
 
         self.last_glyph_vertices = glyph_vertices;
         self.last_draw_calls = draw_calls;
@@ -584,14 +612,28 @@ impl MetalRenderer {
                 depth: 1,
             },
         };
-        // SAFETY: `img.rgba` is width*height*4 RGBA8 bytes that outlive
-        // this call; the region matches its dimensions exactly.
+        // Apple-silicon Metal validation requires the bytesPerRow of a
+        // replaceRegion upload to be a multiple of 64 bytes. Pad rows
+        // when width*4 is not already aligned (the padding is never
+        // sampled: the region width is the image width).
+        let row_bytes = (img.width as usize) * 4;
+        let aligned_row_bytes = (row_bytes + 63) & !63;
+        let padded;
+        let (src_ptr, src_row_bytes) = if aligned_row_bytes == row_bytes {
+            (img.rgba.as_ptr(), row_bytes)
+        } else {
+            padded = pad_rows(&img.rgba, row_bytes, aligned_row_bytes, img.height as usize);
+            (padded.as_ptr(), aligned_row_bytes)
+        };
+        // SAFETY: the source buffer is row_bytes*height (or its padded
+        // equivalent) RGBA8 bytes that outlive this call; the region
+        // matches the image dimensions exactly.
         unsafe {
             tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
                 region,
                 0,
-                NonNull::new(img.rgba.as_ptr() as *mut c_void).expect("rgba non-empty"),
-                (img.width as usize) * 4,
+                NonNull::new(src_ptr as *mut c_void).expect("rgba non-empty"),
+                src_row_bytes,
             );
         }
         self.image_textures.insert(img.id, tex);
@@ -625,6 +667,30 @@ impl MetalRenderer {
         unsafe {
             let dst = self.glyph_buffer.contents().cast::<f32>().as_ptr();
             core::ptr::copy_nonoverlapping(verts.as_ptr(), dst, verts.len());
+        }
+    }
+
+    /// Drop command buffers that have completed (or errored).
+    fn reap_in_flight(&mut self) {
+        self.in_flight.retain(|cb| {
+            !matches!(
+                cb.status(),
+                MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
+            )
+        });
+    }
+
+    /// Block until fewer than MAX_IN_FLIGHT_FRAMES command buffers are
+    /// outstanding, so CPU writes to shared buffers/textures cannot
+    /// race a frame the GPU is still reading. Poll interval 1 ms; the
+    /// wait ends as soon as the oldest frame completes (typically
+    /// sub-millisecond for terminal workloads).
+    fn wait_for_resource_slot(&mut self) {
+        while self.in_flight.len() >= MAX_IN_FLIGHT_FRAMES {
+            self.reap_in_flight();
+            if self.in_flight.len() >= MAX_IN_FLIGHT_FRAMES {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
     }
 
@@ -688,4 +754,15 @@ impl MetalRenderer {
         self.atlas_uploaded_writes[idx] = atlas_page.write_counter;
         true
     }
+}
+
+/// Pad RGBA rows to `aligned_row_bytes` (a multiple of 64) for Metal
+/// texture uploads on Apple silicon.
+fn pad_rows(rgba: &[u8], row_bytes: usize, aligned_row_bytes: usize, height: usize) -> Vec<u8> {
+    let mut padded = vec![0u8; aligned_row_bytes * height];
+    for y in 0..height {
+        let src = &rgba[y * row_bytes..(y + 1) * row_bytes];
+        padded[y * aligned_row_bytes..y * aligned_row_bytes + row_bytes].copy_from_slice(src);
+    }
+    padded
 }

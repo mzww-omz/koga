@@ -195,7 +195,19 @@ impl GlRenderer {
             .ok_or_else(|| GlError("u_atlas not found".into()))?;
 
         gl.enable(glow::BLEND);
-        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+        // Straight-alpha "over" compositing. The alpha channel uses
+        // ONE/ONE_MINUS_SRC_ALPHA (not SRC_ALPHA) so that drawing over an
+        // opaque clear keeps the framebuffer alpha at exactly 1.0; with
+        // SRC_ALPHA on alpha, antialiased glyph edges would end up with
+        // alpha < 1, which compositors (e.g. macOS CAMetalLayer) would
+        // blend with the desktop behind the window. RGB factors match the
+        // Metal backend exactly.
+        gl.blend_func_separate(
+            glow::SRC_ALPHA,
+            glow::ONE_MINUS_SRC_ALPHA,
+            glow::ONE,
+            glow::ONE_MINUS_SRC_ALPHA,
+        );
         // Glyph atlas rows are top-down; UNPACK_ALIGNMENT 1 for R8.
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
 

@@ -497,3 +497,76 @@ fn response_buffer_is_bounded() {
         resp.len()
     );
 }
+
+// -- P0 audit (Phase II): independent DEC mode verification ------------------
+
+#[test]
+fn p0_decom_and_decawm_independent_set_reset_query() {
+    // DECOM = mode 6, DECAWM = mode 7 (VT510). Each must set, reset, and
+    // report independently of the other.
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+
+    // Defaults: DECOM reset, DECAWM set.
+    assert!(!t.modes.origin);
+    assert!(t.modes.autowrap);
+
+    // Set DECOM only.
+    feed(&mut p, &mut t, "\x1b[?6h");
+    assert!(t.modes.origin);
+    assert!(t.modes.autowrap, "DECAWM unaffected by DECOM set");
+
+    // Reset DECOM only.
+    feed(&mut p, &mut t, "\x1b[?6l");
+    assert!(!t.modes.origin);
+    assert!(t.modes.autowrap);
+
+    // Reset DECAWM only.
+    feed(&mut p, &mut t, "\x1b[?7l");
+    assert!(!t.modes.autowrap);
+    assert!(!t.modes.origin, "DECOM unaffected by DECAWM reset");
+
+    // Query each independently via DECRQM.
+    feed(&mut p, &mut t, "\x1b[?6$p");
+    assert_eq!(t.take_response(), b"\x1b[?6;2$y", "DECOM reset");
+    feed(&mut p, &mut t, "\x1b[?7$p");
+    assert_eq!(t.take_response(), b"\x1b[?7;2$y", "DECAWM reset");
+
+    feed(&mut p, &mut t, "\x1b[?6h\x1b[?7h");
+    feed(&mut p, &mut t, "\x1b[?6$p");
+    assert_eq!(t.take_response(), b"\x1b[?6;1$y", "DECOM set");
+    feed(&mut p, &mut t, "\x1b[?7$p");
+    assert_eq!(t.take_response(), b"\x1b[?7;1$y", "DECAWM set");
+}
+
+#[test]
+fn p0_alt_screen_cursor_restoration() {
+    // 1049: save cursor, switch, restore on leave. Cursor position and pen
+    // must return exactly.
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    feed(&mut p, &mut t, "\x1b[1;31m\x1b[10;20H"); // red pen, row 10 col 20
+    feed(&mut p, &mut t, "\x1b[?1049h");
+    assert_eq!(t.active_grid_kind(), koga_core::terminal::GridKind::Alternate);
+    feed(&mut p, &mut t, "\x1b[1;1H\x1b[0m"); // move + reset pen on alt
+    feed(&mut p, &mut t, "\x1b[?1049l");
+    assert_eq!(t.active_grid_kind(), koga_core::terminal::GridKind::Primary);
+    assert_eq!(t.cursor().point.line, Line(9), "cursor line restored");
+    assert_eq!(t.cursor().point.col, 19, "cursor col restored");
+    assert_eq!(
+        t.cursor().pen.fg,
+        koga_core::color::Color::Named(1),
+        "pen restored"
+    );
+}
+
+#[test]
+fn p0_mode_1048_cursor_only_no_grid_switch() {
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    feed(&mut p, &mut t, "primary\x1b[5;5H\x1b[?1048h\x1b[1;1H\x1b[?1048l");
+    assert_eq!(t.active_grid_kind(), koga_core::terminal::GridKind::Primary);
+    assert_eq!(t.cursor().point.line, Line(4));
+    assert_eq!(t.cursor().point.col, 4);
+    assert_eq!(screen_line(&t, 0), "primary");
+}

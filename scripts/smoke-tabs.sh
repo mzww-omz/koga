@@ -69,10 +69,13 @@ fi
 # 2. Hidden tab keeps running: fill tab 2's screen red after a delay,
 #    switch away immediately, wait, switch back. If the hidden tab's
 #    process kept running, the screen is red on return.
-xdotool type "sleep 2; printf '\e[41m\e[2J\e[H'"; xdotool key Return
+# Note: zsh's prompt redraw emits SGR-reset + erase-to-end-of-screen,
+# which wipes transient fills on ANY terminal. Keep zsh blocked in a
+# sleep so the red fill persists until we look at it.
+xdotool type "sleep 2; printf '\e[41m\e[2J\e[H'; sleep 30"; xdotool key Return
 xdotool key ctrl+Tab; sleep 0.5
 xdotool type 'echo TAB1-ACTIVE'; xdotool key Return
-sleep 3.5
+sleep 4
 xdotool key ctrl+Tab; sleep 1
 import -window root "$OUT/tabs-2-hidden.png"
 # Mean of the red channel over the terminal area: red fill => high.
@@ -83,10 +86,11 @@ if awk "BEGIN{exit !($MEAN > 0.3)}"; then
 else
     check "hidden tab kept running (red mean=$MEAN)" 1
 fi
-# Switch back to tab 1 and restore tab 2's screen for the next checks.
+# Cleanup: interrupt the blocking sleep, reset SGR, clear screen+history.
+xdotool key ctrl+c; sleep 0.5
+xdotool type "printf '\e[0m\e[3J\e[2J\e[H'"; xdotool key Return; sleep 0.5
+# Switch back to tab 1 for the next checks.
 xdotool key ctrl+Tab; sleep 0.5
-xdotool key ctrl+Tab; sleep 0.5
-xdotool type "printf '\e[0m\e[2J\e[H'"; xdotool key Return; sleep 0.5
 
 # 3. OSC 2 title sync + reorder.
 xdotool type "printf '\e]2;TWO\a'"; xdotool key Return; sleep 1

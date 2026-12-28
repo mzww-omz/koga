@@ -535,13 +535,7 @@ fn place_background_image(
 
 /// Top-left offset for an anchored image of size (w, h) in a window of
 /// size (win_w, win_h).
-fn anchor_offset(
-    pos: ImagePosition,
-    win_w: f32,
-    win_h: f32,
-    w: f32,
-    h: f32,
-) -> (f32, f32) {
+fn anchor_offset(pos: ImagePosition, win_w: f32, win_h: f32, w: f32, h: f32) -> (f32, f32) {
     let x = match pos {
         ImagePosition::Left | ImagePosition::TopLeft | ImagePosition::BottomLeft => 0.0,
         ImagePosition::Right | ImagePosition::TopRight | ImagePosition::BottomRight => win_w - w,
@@ -572,6 +566,7 @@ fn mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
 /// No buttons, badges, or decorations. Colors derive from the
 /// configured background/foreground so the bar follows light and dark
 /// configurations without dedicated options.
+#[allow(clippy::too_many_arguments)]
 fn push_tab_bar(
     scene: &mut Scene,
     fs: &mut FontSystem,
@@ -637,7 +632,15 @@ fn push_tab_bar(
         let color = Rgba::from_rgb(if tab.active { fg } else { inactive_fg }, 1.0);
         let text_y = (h - ch) * 0.5;
         emit_ui_text(
-            scene, fs, &shaped, base_face, &tab.title, x + pad, text_y, color, max_title_w,
+            scene,
+            fs,
+            &shaped,
+            base_face,
+            &tab.title,
+            x + pad,
+            text_y,
+            color,
+            max_title_w,
             baseline,
         );
         x += w;
@@ -869,8 +872,16 @@ fn build_row_glyphs(
                 continue;
             }
             emit_glyph(
-                scene, &cached, sg, cell_col, glyph_text_end_col, x_of(cell_col, pad_x, cw), y,
-                baseline, cw, color,
+                scene,
+                &cached,
+                sg,
+                cell_col,
+                glyph_text_end_col,
+                x_of(cell_col, pad_x, cw),
+                y,
+                baseline,
+                cw,
+                color,
             );
             consumed_until_col = glyph_text_end_col.max(cell_col + 1);
         }
@@ -1076,10 +1087,34 @@ fn push_cursor(
             } else {
                 // Hollow: outline only.
                 let t = 1.5;
-                scene.items.push(RenderItem::Rect { x, y, w, h: t, color });
-                scene.items.push(RenderItem::Rect { x, y: y + ch - t, w, h: t, color });
-                scene.items.push(RenderItem::Rect { x, y, w: t, h: ch, color });
-                scene.items.push(RenderItem::Rect { x: x + w - t, y, w: t, h: ch, color });
+                scene.items.push(RenderItem::Rect {
+                    x,
+                    y,
+                    w,
+                    h: t,
+                    color,
+                });
+                scene.items.push(RenderItem::Rect {
+                    x,
+                    y: y + ch - t,
+                    w,
+                    h: t,
+                    color,
+                });
+                scene.items.push(RenderItem::Rect {
+                    x,
+                    y,
+                    w: t,
+                    h: ch,
+                    color,
+                });
+                scene.items.push(RenderItem::Rect {
+                    x: x + w - t,
+                    y,
+                    w: t,
+                    h: ch,
+                    color,
+                });
             }
         }
         CursorStyle::Underline | CursorStyle::BlinkingUnderline => {
@@ -1105,6 +1140,7 @@ fn push_cursor(
 }
 
 /// Push IME preedit text at the cursor position with an underline.
+#[allow(clippy::too_many_arguments)]
 fn push_ime(
     term: &Terminal,
     fs: &mut FontSystem,

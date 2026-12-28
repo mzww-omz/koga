@@ -6,7 +6,10 @@
 use super::*;
 
 fn view() -> ViewState {
-    ViewState { focused: true, ..Default::default() }
+    ViewState {
+        focused: true,
+        ..Default::default()
+    }
 }
 use koga_core::color::Color;
 use koga_core::grid::{Line, Point};
@@ -40,7 +43,11 @@ fn empty_terminal_produces_clear_only() {
     let scene = build_scene(&t, &mut fs, &cfg, &view());
     assert_eq!(scene.glyph_count(), 0);
     // Cursor rect may exist; no cell backgrounds on default bg.
-    assert!(scene.rect_count() <= 5, "only cursor rects: {}", scene.rect_count());
+    assert!(
+        scene.rect_count() <= 5,
+        "only cursor rects: {}",
+        scene.rect_count()
+    );
     assert_eq!(scene.clear_color.a, 1.0);
 }
 
@@ -105,9 +112,22 @@ fn selection_emits_highlight_rects() {
     let Some(mut fs) = test_fs() else { return };
     let mut t = Terminal::new(80, 24, 100);
     type_str(&mut t, "hello world");
-    let sel = Selection::new(Point::new(Line(0), 0), Point::new(Line(0), 4), SelectionKind::Simple);
+    let sel = Selection::new(
+        Point::new(Line(0), 0),
+        Point::new(Line(0), 4),
+        SelectionKind::Simple,
+    );
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, &ViewState { selection: Some(sel), focused: true, ..Default::default() });
+    let scene = build_scene(
+        &t,
+        &mut fs,
+        &cfg,
+        &ViewState {
+            selection: Some(sel),
+            focused: true,
+            ..Default::default()
+        },
+    );
     let sel_rects = scene
         .items
         .iter()
@@ -138,17 +158,31 @@ fn cursor_blink_hides_on_second_half() {
     let Some(mut fs) = test_fs() else { return };
     let mut t = Terminal::new(80, 24, 100);
     t.set_cursor_style(CursorStyle::BlinkingBlock);
-    let mut cfg = RenderConfig::default();
-    cfg.cursor_blinking = true;
+    let cfg = RenderConfig {
+        cursor_blinking: true,
+        ..RenderConfig::default()
+    };
     let scene_visible = build_scene(&t, &mut fs, &cfg, &view());
-    let scene_hidden = build_scene(&t, &mut fs, &cfg, &ViewState { time_seconds: 0.75, focused: true, ..Default::default() });
+    let scene_hidden = build_scene(
+        &t,
+        &mut fs,
+        &cfg,
+        &ViewState {
+            time_seconds: 0.75,
+            focused: true,
+            ..Default::default()
+        },
+    );
     let count = |s: &Scene| {
         s.items
             .iter()
             .filter(|i| matches!(i, RenderItem::Rect { w, h, .. } if *w > 5.0 && *h > 10.0))
             .count()
     };
-    assert!(count(&scene_visible) > count(&scene_hidden), "blink hides cursor");
+    assert!(
+        count(&scene_visible) > count(&scene_hidden),
+        "blink hides cursor"
+    );
 }
 
 #[test]
@@ -187,7 +221,16 @@ fn ime_composition_draws_preedit() {
         preedit: "あ".to_string(),
         cursor_byte: None,
     };
-    let scene = build_scene(&t, &mut fs, &cfg, &ViewState { ime: Some(ime), focused: true, ..Default::default() });
+    let scene = build_scene(
+        &t,
+        &mut fs,
+        &cfg,
+        &ViewState {
+            ime: Some(ime),
+            focused: true,
+            ..Default::default()
+        },
+    );
     assert!(scene.glyph_count() >= 1, "preedit glyph drawn");
 }
 
@@ -210,8 +253,10 @@ fn xterm_256_palette() {
 fn scene_dimensions_include_padding() {
     let Some(mut fs) = test_fs() else { return };
     let t = Terminal::new(80, 24, 100);
-    let mut cfg = RenderConfig::default();
-    cfg.padding = [10.0, 20.0];
+    let cfg = RenderConfig {
+        padding: [10.0, 20.0],
+        ..RenderConfig::default()
+    };
     let m = fs.metrics();
     let scene = build_scene(&t, &mut fs, &cfg, &view());
     let expected_w = (20.0 + 80.0 * m.cell_width).ceil() as u32;
@@ -297,8 +342,14 @@ fn tab_bar_reserves_space_and_draws_tabs() {
     let view = ViewState {
         tab_bar: Some(TabBar {
             tabs: vec![
-                TabInfo { title: "bash".into(), active: true },
-                TabInfo { title: "vim".into(), active: false },
+                TabInfo {
+                    title: "bash".into(),
+                    active: true,
+                },
+                TabInfo {
+                    title: "vim".into(),
+                    active: false,
+                },
             ],
             height_px: bar_h,
         }),
@@ -342,9 +393,11 @@ fn tab_bar_hidden_when_none() {
     let cfg = RenderConfig::default();
     let scene = build_scene(&t, &mut fs, &cfg, &view());
     // No full-width top rect when the bar is absent.
-    let has_bar = scene.items.iter().any(|i| matches!(
-        i,
-        RenderItem::Rect { x: 0.0, y: 0.0, w, .. } if *w >= scene.width_px as f32
-    ));
+    let has_bar = scene.items.iter().any(|i| {
+        matches!(
+            i,
+            RenderItem::Rect { x: 0.0, y: 0.0, w, .. } if *w >= scene.width_px as f32
+        )
+    });
     assert!(!has_bar, "unexpected tab bar rect without tab_bar state");
 }

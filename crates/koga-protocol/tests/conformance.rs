@@ -547,7 +547,10 @@ fn p0_alt_screen_cursor_restoration() {
     let mut t = Terminal::new(80, 24, 100);
     feed(&mut p, &mut t, "\x1b[1;31m\x1b[10;20H"); // red pen, row 10 col 20
     feed(&mut p, &mut t, "\x1b[?1049h");
-    assert_eq!(t.active_grid_kind(), koga_core::terminal::GridKind::Alternate);
+    assert_eq!(
+        t.active_grid_kind(),
+        koga_core::terminal::GridKind::Alternate
+    );
     feed(&mut p, &mut t, "\x1b[1;1H\x1b[0m"); // move + reset pen on alt
     feed(&mut p, &mut t, "\x1b[?1049l");
     assert_eq!(t.active_grid_kind(), koga_core::terminal::GridKind::Primary);
@@ -564,7 +567,11 @@ fn p0_alt_screen_cursor_restoration() {
 fn p0_mode_1048_cursor_only_no_grid_switch() {
     let mut p = Processor::new();
     let mut t = Terminal::new(80, 24, 100);
-    feed(&mut p, &mut t, "primary\x1b[5;5H\x1b[?1048h\x1b[1;1H\x1b[?1048l");
+    feed(
+        &mut p,
+        &mut t,
+        "primary\x1b[5;5H\x1b[?1048h\x1b[1;1H\x1b[?1048l",
+    );
     assert_eq!(t.active_grid_kind(), koga_core::terminal::GridKind::Primary);
     assert_eq!(t.cursor().point.line, Line(4));
     assert_eq!(t.cursor().point.col, 4);

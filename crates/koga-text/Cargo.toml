@@ -6,9 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-koga-core = { path = "../koga-core" }
 fontdb.workspace = true
 fontdue.workspace = true
 rustybuzz.workspace = true
 ttf-parser.workspace = true
-unicode-segmentation.workspace = true

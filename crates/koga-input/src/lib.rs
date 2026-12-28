@@ -202,12 +202,7 @@ fn with_alt(mut out: Vec<u8>, mods: Modifiers) -> Vec<u8> {
 }
 
 /// Legacy VT encoding.
-fn encode_legacy(
-    key: Key,
-    mods: Modifiers,
-    text: Option<&str>,
-    modes: &Modes,
-) -> Option<Vec<u8>> {
+fn encode_legacy(key: Key, mods: Modifiers, text: Option<&str>, modes: &Modes) -> Option<Vec<u8>> {
     // Ctrl combinations produce C0 codes.
     if mods.ctrl && !mods.alt {
         let code = match key {
@@ -505,13 +500,9 @@ pub fn encode_mouse(
             } else {
                 b'm'
             };
-            Some(
-                format!("\x1b[<{cb};{x};{y}{}", final_byte as char).into_bytes(),
-            )
+            Some(format!("\x1b[<{cb};{x};{y}{}", final_byte as char).into_bytes())
         }
-        MouseEncoding::Urxvt => {
-            Some(format!("\x1b[{cb};{x};{y}M").into_bytes())
-        }
+        MouseEncoding::Urxvt => Some(format!("\x1b[{cb};{x};{y}M").into_bytes()),
         MouseEncoding::Utf8 => {
             let mut out = vec![0x1b, b'[', b'M', cb.wrapping_add(32)];
             out.extend(encode_utf8_char(x as u32 + 32));
@@ -537,7 +528,9 @@ pub fn encode_mouse(
 
 fn encode_utf8_char(cp: u32) -> Vec<u8> {
     let mut buf = [0u8; 4];
-    let s = char::from_u32(cp).unwrap_or('\u{fffd}').encode_utf8(&mut buf);
+    let s = char::from_u32(cp)
+        .unwrap_or('\u{fffd}')
+        .encode_utf8(&mut buf);
     s.as_bytes().to_vec()
 }
 
@@ -581,8 +574,7 @@ fn mouse_cb(button: MouseButton, mods: Modifiers, mode: MouseMode) -> Option<(u8
     let is_motion = matches!(button, MouseButton::Motion(_));
     // X10 reports press only.
     if mode == MouseMode::X10
-        && (matches!(button, MouseButton::Release)
-            || matches!(button, MouseButton::Motion(_)))
+        && (matches!(button, MouseButton::Release) || matches!(button, MouseButton::Motion(_)))
     {
         return None;
     }

@@ -27,16 +27,29 @@ fn test_fs() -> Option<FontSystem> {
 fn discovers_system_fonts() {
     let mut db = Database::new();
     db.load_system_fonts();
-    assert!(db.len() > 0, "system font database is not empty");
+    assert!(!db.is_empty(), "system font database is not empty");
 }
 
 #[test]
 fn metrics_are_sane() {
     let Some(fs) = test_fs() else { return };
     let m = fs.metrics();
-    assert!(m.cell_width >= 5.0 && m.cell_width <= 30.0, "cell_width={}", m.cell_width);
-    assert!(m.cell_height >= 8.0 && m.cell_height <= 60.0, "cell_height={}", m.cell_height);
-    assert!(m.baseline > 0.0 && m.baseline < m.cell_height, "baseline={} cell_height={}", m.baseline, m.cell_height);
+    assert!(
+        m.cell_width >= 5.0 && m.cell_width <= 30.0,
+        "cell_width={}",
+        m.cell_width
+    );
+    assert!(
+        m.cell_height >= 8.0 && m.cell_height <= 60.0,
+        "cell_height={}",
+        m.cell_height
+    );
+    assert!(
+        m.baseline > 0.0 && m.baseline < m.cell_height,
+        "baseline={} cell_height={}",
+        m.baseline,
+        m.cell_height
+    );
 }
 
 #[test]
@@ -73,7 +86,10 @@ fn rasterization_produces_coverage() {
             }
         }
     }
-    assert!(nonzero > 10, "glyph coverage written to atlas: {nonzero} px");
+    assert!(
+        nonzero > 10,
+        "glyph coverage written to atlas: {nonzero} px"
+    );
 }
 
 #[test]

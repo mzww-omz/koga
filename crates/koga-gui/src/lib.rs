@@ -4,13 +4,14 @@
 //! context + the shared render model + PTY integration.
 //!
 //! Verification levels supported (see docs/PLATFORM_SUPPORT.md):
+//!
 //! 1. Compilation — always
 //! 2. Headless logical rendering tests — koga-render tests
-//! 3. Offscreen rendering — `run_offscreen()` renders to an FBO-less
-//!    pbuffer surface and reads pixels back (used by tests)
+//! 3. Offscreen rendering — pixel readback via the GL backend
 //! 4. Virtual display runtime — run under Xvfb
 //! 5. Software OpenGL — llvmpipe under Xvfb
-//! 6/7. Hardware GPU / real interaction — requires physical machines
+//! 6. Hardware GPU — requires a physical machine (not available in CI)
+//! 7. Real user interaction — driven by xdotool XTEST in smoke scripts
 //!
 //! Event-driven rendering: frames are produced only on damage
 //! (PTY output, input, resize, blink timer) — never a fixed FPS loop.
@@ -238,77 +239,80 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     // OpenGL path (Linux/Windows/BSD): glutin 0.31 + winit 0.29.
     #[cfg(not(target_os = "macos"))]
     let (window, backend) = {
-    let template = ConfigTemplateBuilder::new()
-        .with_alpha_size(8)
-        .with_transparency(cfg.window.opacity < 1.0);
-    let display_builder =
-        glutin_winit::DisplayBuilder::new().with_window_builder(Some(window_builder));
-    let (window, gl_config) = display_builder
-        .build(&event_loop, template, |configs| {
-            configs
-                .reduce(|accum, config| {
-                    if config.num_samples() > accum.num_samples() {
-                        config
-                    } else {
-                        accum
-                    }
-                })
-                .expect("glutin guarantees at least one config")
-        })
-        .map_err(|e| format!("display build: {e}"))?;
-    let window = window.ok_or("no window created")?;
-    let raw_handle = window.raw_window_handle();
+        let template = ConfigTemplateBuilder::new()
+            .with_alpha_size(8)
+            .with_transparency(cfg.window.opacity < 1.0);
+        let display_builder =
+            glutin_winit::DisplayBuilder::new().with_window_builder(Some(window_builder));
+        let (window, gl_config) = display_builder
+            .build(&event_loop, template, |configs| {
+                configs
+                    .reduce(|accum, config| {
+                        if config.num_samples() > accum.num_samples() {
+                            config
+                        } else {
+                            accum
+                        }
+                    })
+                    .expect("glutin guarantees at least one config")
+            })
+            .map_err(|e| format!("display build: {e}"))?;
+        let window = window.ok_or("no window created")?;
+        let raw_handle = window.raw_window_handle();
 
-    let gl_display = gl_config.display();
-    let context_attrs = ContextAttributesBuilder::new()
-        .with_profile(GlProfile::Core)
-        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
-        .build(Some(raw_handle));
-    let fallback_attrs = ContextAttributesBuilder::new()
-        .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
-        .build(Some(raw_handle));
-    let not_current = unsafe {
-        gl_display
-            .create_context(&gl_config, &context_attrs)
-            .or_else(|_| gl_display.create_context(&gl_config, &fallback_attrs))
-    }
-    .map_err(|e| format!("GL context: {e}"))?;
+        let gl_display = gl_config.display();
+        let context_attrs = ContextAttributesBuilder::new()
+            .with_profile(GlProfile::Core)
+            .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+            .build(Some(raw_handle));
+        let fallback_attrs = ContextAttributesBuilder::new()
+            .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
+            .build(Some(raw_handle));
+        let not_current = unsafe {
+            gl_display
+                .create_context(&gl_config, &context_attrs)
+                .or_else(|_| gl_display.create_context(&gl_config, &fallback_attrs))
+        }
+        .map_err(|e| format!("GL context: {e}"))?;
 
-    let size = window.inner_size();
-    let attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(
-        raw_handle,
-        NonZeroU32::new(size.width.max(1)).unwrap(),
-        NonZeroU32::new(size.height.max(1)).unwrap(),
-    );
-    let surface = unsafe {
-        gl_display
-            .create_window_surface(&gl_config, &attrs)
-            .map_err(|e| format!("GL surface: {e}"))?
-    };
-    let gl_context = not_current
-        .make_current(&surface)
-        .map_err(|e| format!("make current: {e}"))?;
+        let size = window.inner_size();
+        let attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(
+            raw_handle,
+            NonZeroU32::new(size.width.max(1)).unwrap(),
+            NonZeroU32::new(size.height.max(1)).unwrap(),
+        );
+        let surface = unsafe {
+            gl_display
+                .create_window_surface(&gl_config, &attrs)
+                .map_err(|e| format!("GL surface: {e}"))?
+        };
+        let gl_context = not_current
+            .make_current(&surface)
+            .map_err(|e| format!("make current: {e}"))?;
 
-    // VSync: swap interval 1 (block on vblank). Falls back silently.
-    surface
-        .set_swap_interval(&gl_context, glutin::surface::SwapInterval::Wait(NonZeroU32::new(1).unwrap()))
-        .ok();
+        // VSync: swap interval 1 (block on vblank). Falls back silently.
+        surface
+            .set_swap_interval(
+                &gl_context,
+                glutin::surface::SwapInterval::Wait(NonZeroU32::new(1).unwrap()),
+            )
+            .ok();
 
-    let gl = unsafe {
-        glow::Context::from_loader_function(|s| {
-            gl_display.get_proc_address(std::ffi::CString::new(s).unwrap().as_c_str())
-        })
-    };
-    let mut renderer = unsafe { GlRenderer::new(gl) }.map_err(|e| e.to_string())?;
-    renderer.resize(size.width, size.height);
-    (
-        window,
-        Backend {
-            gl_context,
-            gl_surface: surface,
-            renderer,
-        },
-    )
+        let gl = unsafe {
+            glow::Context::from_loader_function(|s| {
+                gl_display.get_proc_address(std::ffi::CString::new(s).unwrap().as_c_str())
+            })
+        };
+        let mut renderer = unsafe { GlRenderer::new(gl) }.map_err(|e| e.to_string())?;
+        renderer.resize(size.width, size.height);
+        (
+            window,
+            Backend {
+                gl_context,
+                gl_surface: surface,
+                renderer,
+            },
+        )
     };
 
     // Metal path (macOS): no OpenGL context is created.
@@ -378,9 +382,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
 
     window.set_ime_allowed(true);
 
-    let smoke_deadline = options
-        .smoke_test_duration
-        .map(|d| Instant::now() + d);
+    let smoke_deadline = options.smoke_test_duration.map(|d| Instant::now() + d);
 
     let mut app = App {
         window,
@@ -426,14 +428,10 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         let path = options.config_path.clone();
         let proxy_cfg = proxy.clone();
         std::thread::spawn(move || {
-            let mut last = std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .ok();
+            let mut last = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
             loop {
                 std::thread::sleep(Duration::from_millis(500));
-                let now = std::fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .ok();
+                let now = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 if now != last {
                     last = now;
                     if proxy_cfg.send_event(UserEvent::ConfigReload).is_err() {
@@ -581,7 +579,10 @@ fn spawn_tab(
             .terminal
             .env
             .iter()
-            .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+            .filter_map(|e| {
+                e.split_once('=')
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+            })
             .collect(),
         term: cfg.terminal.term.clone(),
     };
@@ -652,11 +653,7 @@ fn spawn_tab(
 /// reload — never per frame). Enforces decoded-size limits so a hostile
 /// or accidental huge image cannot exhaust memory; blur is applied here
 /// (three box passes approximate a Gaussian) when configured.
-fn load_background_image(
-    cfg: &Config,
-    scale: f64,
-    id: u64,
-) -> Option<koga_render::SceneImage> {
+fn load_background_image(cfg: &Config, scale: f64, id: u64) -> Option<koga_render::SceneImage> {
     let path = cfg.background.image.trim();
     if path.is_empty() {
         return None;
@@ -696,7 +693,7 @@ fn load_background_image(
 /// Separable box blur, three passes (approximates a Gaussian blur).
 /// Runs once at decode time, never per frame.
 fn box_blur_rgba(pixels: &mut [u8], w: usize, h: usize, radius: f32) {
-    let r = (radius.round() as usize).max(1).min(64);
+    let r = (radius.round() as usize).clamp(1, 64);
     for _ in 0..3 {
         box_blur_pass(pixels, w, h, r, true);
         box_blur_pass(pixels, w, h, r, false);
@@ -709,7 +706,11 @@ fn box_blur_pass(pixels: &mut [u8], w: usize, h: usize, r: usize, horizontal: bo
     for o in 0..outer {
         // Gather one row/column into tmp.
         for i in 0..inner {
-            let idx = if horizontal { (o * w + i) * 4 } else { (i * w + o) * 4 };
+            let idx = if horizontal {
+                (o * w + i) * 4
+            } else {
+                (i * w + o) * 4
+            };
             tmp[i * 4..i * 4 + 4].copy_from_slice(&pixels[idx..idx + 4]);
         }
         // Sliding-window average per channel.
@@ -728,7 +729,11 @@ fn box_blur_pass(pixels: &mut [u8], w: usize, h: usize, r: usize, horizontal: bo
                 }
             }
             let count = (i + r).min(inner - 1) - i.saturating_sub(r) + 1;
-            let idx = if horizontal { (o * w + i) * 4 } else { (i * w + o) * 4 };
+            let idx = if horizontal {
+                (o * w + i) * 4
+            } else {
+                (i * w + o) * 4
+            };
             for c in 0..4 {
                 pixels[idx + c] = (acc[c] / count as u32) as u8;
             }
@@ -737,7 +742,8 @@ fn box_blur_pass(pixels: &mut [u8], w: usize, h: usize, r: usize, horizontal: bo
 }
 
 fn make_render_config(cfg: &Config, scale: f64) -> RenderConfig {
-    let hex = |s: &str| koga_config::parse_hex_color(s).unwrap_or(koga_core::color::Rgb::new(0, 0, 0));
+    let hex =
+        |s: &str| koga_config::parse_hex_color(s).unwrap_or(koga_core::color::Rgb::new(0, 0, 0));
     let mut palette = koga_core::color::DEFAULT_PALETTE;
     for (i, c) in cfg.colors.palette.iter().enumerate() {
         palette[i] = hex(c);
@@ -881,8 +887,7 @@ impl App {
         let pad_y = self.render_cfg.padding[1];
         let bar_h = self.tab_bar_height();
         let cols = ((size.width as f32 - pad_x * 2.0) / m.cell_width).max(2.0) as usize;
-        let rows =
-            ((size.height as f32 - pad_y * 2.0 - bar_h) / m.cell_height).max(1.0) as usize;
+        let rows = ((size.height as f32 - pad_y * 2.0 - bar_h) / m.cell_height).max(1.0) as usize;
         // All tabs resize, so a background tab has the correct geometry
         // when it becomes active.
         for tab in &mut self.tabs {
@@ -955,7 +960,7 @@ impl App {
             + cursor.point.line.0.max(0) as f32 * m.cell_height;
         let pos = PhysicalPosition::new(x as f64, y as f64);
         let size = PhysicalSize::new(m.cell_width as f64, m.cell_height as f64);
-        let _ = self.window.set_ime_cursor_area(pos, size);
+        self.window.set_ime_cursor_area(pos, size);
     }
 
     /// Hot-reload the TOML config from disk. Shell sessions, terminal
@@ -992,7 +997,7 @@ impl App {
                 // Re-decode the background image if the path changed
                 // (decode happens here, never per frame).
                 let new_image = load_background_image(&self.config, scale, self.next_image_id);
-                if new_image.is_some() || self.config.background.image != "" {
+                if new_image.is_some() || !self.config.background.image.is_empty() {
                     self.next_image_id += 1;
                 }
                 self.background_image = new_image;
@@ -1123,9 +1128,7 @@ impl App {
     fn on_key(&mut self, event: &winit::event::KeyEvent) {
         let mods = self.mods();
         // Tab cycling: Ctrl+Tab / Ctrl+Shift+Tab on all platforms.
-        if mods.ctrl
-            && !mods.alt
-            && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Tab))
+        if mods.ctrl && !mods.alt && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Tab))
         {
             self.cycle_tab(if mods.shift { -1 } else { 1 });
             return;
@@ -1173,7 +1176,7 @@ impl App {
                     self.change_font_size(1.0);
                     return;
                 }
-                Key::Character(c) if c == "-" => {
+                Key::Character("-") => {
                     self.change_font_size(-1.0);
                     return;
                 }
@@ -1324,8 +1327,7 @@ impl App {
                         tab.selecting = true;
                     }
                     2 => {
-                        tab.selection =
-                            Some(semantic_selection_at(tab.term.grid(), cell));
+                        tab.selection = Some(semantic_selection_at(tab.term.grid(), cell));
                         tab.selecting = false;
                     }
                     _ => {
@@ -1362,8 +1364,8 @@ impl App {
         ) {
             let cell = self.cell_at(position);
             let buttons = self.held_mouse_buttons();
-            let any_event =
-                self.tabs[self.active].term.modes.mouse_mode == koga_core::mode::MouseMode::AnyEvent;
+            let any_event = self.tabs[self.active].term.modes.mouse_mode
+                == koga_core::mode::MouseMode::AnyEvent;
             if buttons != 0 || any_event {
                 let mods = self.mods();
                 let tab = &mut self.tabs[self.active];
@@ -1456,10 +1458,8 @@ impl App {
         };
         if let Ok(text) = cb.get_text() {
             let tab = &mut self.tabs[self.active];
-            let framed = koga_input::bracketed_paste(
-                text.as_bytes(),
-                tab.term.modes.bracketed_paste,
-            );
+            let framed =
+                koga_input::bracketed_paste(text.as_bytes(), tab.term.modes.bracketed_paste);
             tab.write_input(&framed);
         }
     }
@@ -1648,7 +1648,7 @@ mod base64_encode {
     pub fn base64_encode(data: &[u8]) -> String {
         const CHARS: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+        let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
         for chunk in data.chunks(3) {
             let b0 = chunk[0] as u32;
             let b1 = *chunk.get(1).unwrap_or(&0) as u32;

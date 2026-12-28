@@ -145,7 +145,9 @@ impl GlRenderer {
         let glyph_program = create_program(&gl, GLYPH_VS, GLYPH_FS)?;
         let image_program = create_program(&gl, GLYPH_VS, IMAGE_FS)?;
 
-        let rect_vao = gl.create_vertex_array().map_err(|e| GlError(e.to_string()))?;
+        let rect_vao = gl
+            .create_vertex_array()
+            .map_err(|e| GlError(e.to_string()))?;
         let rect_vbo = gl.create_buffer().map_err(|e| GlError(e.to_string()))?;
         gl.bind_vertex_array(Some(rect_vao));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(rect_vbo));
@@ -155,7 +157,9 @@ impl GlRenderer {
         gl.enable_vertex_attrib_array(1);
         gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, 24, 8);
 
-        let glyph_vao = gl.create_vertex_array().map_err(|e| GlError(e.to_string()))?;
+        let glyph_vao = gl
+            .create_vertex_array()
+            .map_err(|e| GlError(e.to_string()))?;
         let glyph_vbo = gl.create_buffer().map_err(|e| GlError(e.to_string()))?;
         gl.bind_vertex_array(Some(glyph_vao));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(glyph_vbo));
@@ -227,7 +231,8 @@ impl GlRenderer {
         self.width = width.max(1);
         self.height = height.max(1);
         unsafe {
-            self.gl.viewport(0, 0, self.width as i32, self.height as i32);
+            self.gl
+                .viewport(0, 0, self.width as i32, self.height as i32);
         }
     }
 
@@ -336,7 +341,11 @@ impl GlRenderer {
                 gl.uniform_1_i32(Some(&self.glyph_atlas_uniform), 0);
                 gl.bind_vertex_array(Some(self.glyph_vao));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.glyph_vbo));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, slice_as_bytes(verts), glow::STREAM_DRAW);
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    slice_as_bytes(verts),
+                    glow::STREAM_DRAW,
+                );
                 gl.draw_arrays(glow::TRIANGLES, 0, (verts.len() / 8) as i32);
                 draw_calls += 1;
                 glyph_vertices += verts.len() / 8;
@@ -409,7 +418,11 @@ impl GlRenderer {
                 gl.uniform_1_i32(Some(&self.image_tex_uniform), 0);
                 gl.bind_vertex_array(Some(self.glyph_vao));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.glyph_vbo));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, slice_as_bytes(&verts), glow::STREAM_DRAW);
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    slice_as_bytes(&verts),
+                    glow::STREAM_DRAW,
+                );
                 gl.draw_arrays(glow::TRIANGLES, 0, 6);
             }
         }
@@ -429,10 +442,26 @@ impl GlRenderer {
                 return false;
             };
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_S,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE as i32,
+            );
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
@@ -615,9 +644,7 @@ fn create_program(
             let log = gl.get_shader_info_log(fs);
             return Err(GlError(format!("fragment shader: {log}")));
         }
-        let program = gl
-            .create_program()
-            .map_err(|e| GlError(e.to_string()))?;
+        let program = gl.create_program().map_err(|e| GlError(e.to_string()))?;
         gl.attach_shader(program, vs);
         gl.attach_shader(program, fs);
         gl.link_program(program);

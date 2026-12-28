@@ -7,16 +7,18 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::ns_string;
 use objc2_metal::{
-    MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLCommandBuffer as _, MTLCommandQueue,
-    MTLCreateSystemDefaultDevice, MTLClearColor, MTLCommandEncoder as _, MTLDevice,
-    MTLDrawable, MTLLibrary as _, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSize,
-    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
-    MTLVertexDescriptor, MTLVertexFormat, MTLVertexStepFunction, MTLViewport,
+    MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer as _,
+    MTLCommandEncoder as _, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable,
+    MTLLibrary as _, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction,
+    MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
+    MTLVertexStepFunction, MTLViewport,
 };
 
-use koga_render::{push_glyph_verts, push_rect_verts, RenderItem, Scene, GLYPH_VERTEX_FLOATS, RECT_VERTEX_FLOATS};
+use koga_render::{
+    push_glyph_verts, push_rect_verts, RenderItem, Scene, GLYPH_VERTEX_FLOATS, RECT_VERTEX_FLOATS,
+};
 use koga_text::FontSystem;
 
 /// Initial vertex capacity of the streaming buffers.
@@ -157,8 +159,8 @@ impl MetalRenderer {
     /// Create a renderer for the given drawable pixel format
     /// (normally `MTLPixelFormat::BGRA8Unorm` from the CAMetalLayer).
     pub fn new(pixel_format: MTLPixelFormat) -> Result<Self, MetalError> {
-        let device =
-            MTLCreateSystemDefaultDevice().ok_or_else(|| MetalError("no default Metal device".into()))?;
+        let device = MTLCreateSystemDefaultDevice()
+            .ok_or_else(|| MetalError("no default Metal device".into()))?;
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| MetalError("failed to create command queue".into()))?;
@@ -205,8 +207,10 @@ impl MetalRenderer {
             &Self::glyph_vertex_descriptor(),
         )?;
 
-        let rect_buffer = Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * RECT_VERTEX_FLOATS * 4)?;
-        let glyph_buffer = Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * GLYPH_VERTEX_FLOATS * 4)?;
+        let rect_buffer =
+            Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * RECT_VERTEX_FLOATS * 4)?;
+        let glyph_buffer =
+            Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * GLYPH_VERTEX_FLOATS * 4)?;
 
         Ok(Self {
             device,

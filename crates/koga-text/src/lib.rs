@@ -89,7 +89,12 @@ pub struct FontSystem {
 
 impl FontSystem {
     /// Create a font system with system fonts loaded.
-    pub fn new(primary_family: &str, fallback: &[String], px_size: f32, line_height: f32) -> FontSystem {
+    pub fn new(
+        primary_family: &str,
+        fallback: &[String],
+        px_size: f32,
+        line_height: f32,
+    ) -> FontSystem {
         let mut db = Database::new();
         db.load_system_fonts();
         let mut fs = FontSystem {
@@ -158,7 +163,12 @@ impl FontSystem {
 
     /// Load a family variant (regular/bold/italic/bold-italic) if available.
     /// Returns the FaceId or None when the family is not installed.
-    pub fn ensure_family_loaded(&mut self, family: &str, bold: bool, italic: bool) -> Option<FaceId> {
+    pub fn ensure_family_loaded(
+        &mut self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+    ) -> Option<FaceId> {
         let key = (family.to_string(), bold, italic);
         if let Some(id) = self.face_index.get(&key) {
             return Some(*id);
@@ -179,11 +189,8 @@ impl FontSystem {
             (data.to_vec(), index, fam)
         })?;
         let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
-        let fontdue = fontdue::Font::from_bytes(
-            data.clone(),
-            fontdue::FontSettings::default(),
-        )
-        .ok()?;
+        let fontdue =
+            fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default()).ok()?;
         let face_id = self.faces.len();
         self.faces.push(Face {
             id: face_id,
@@ -370,7 +377,14 @@ impl FontSystem {
             self.cache.insert(g.clone(), Vec::new());
             return Some(g);
         }
-        let g = self.cache.alloc(face_id, glyph_id, px, metrics.width, metrics.height, &bitmap);
+        let g = self.cache.alloc(
+            face_id,
+            glyph_id,
+            px,
+            metrics.width,
+            metrics.height,
+            &bitmap,
+        );
         let g = CachedGlyph {
             bearing_x: metrics.xmin as f32,
             bearing_y: metrics.ymin as f32,

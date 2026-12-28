@@ -153,6 +153,10 @@ impl GlyphCache {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }
@@ -339,10 +343,7 @@ mod tests {
         let mut n = 0u32;
         loop {
             let g = cache.alloc(0, n, 16.0, 64, 64, &bitmap);
-            cache.update_metrics(&CachedGlyph {
-                advance: 8.0,
-                ..g
-            });
+            cache.update_metrics(&CachedGlyph { advance: 8.0, ..g });
             n += 1;
             if cache.page_count() >= MAX_PAGES && n > 2000 {
                 break;
@@ -386,7 +387,7 @@ mod tests {
         let mut cache = GlyphCache::new();
         let bitmap = vec![0xFFu8; 16 * 16];
         cache.alloc(0, 1, 16.0, 16, 16, &bitmap);
-        assert!(cache.len() > 0);
+        assert!(!cache.is_empty());
         cache.clear();
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.page_count(), 0);

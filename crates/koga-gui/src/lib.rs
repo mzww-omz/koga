@@ -52,6 +52,7 @@ use koga_render::{build_scene, ImeComposition, RenderConfig, Rgba, ViewState};
 use koga_render_gl::GlRenderer;
 use koga_text::FontSystem;
 
+pub mod diag;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -221,9 +222,22 @@ struct App {
 
 /// Run the GUI application. Blocks until the window closes.
 pub fn run(options: GuiOptions) -> Result<(), String> {
+    diag::init_from_env();
+    diag!(
+        "run: os={} arch={}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    diag!(
+        "run: font={:?} size={} fallbacks={}",
+        options.config.font.family,
+        options.config.font.size,
+        options.config.font.fallback.len()
+    );
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event()
         .build()
         .map_err(|e| format!("event loop build: {e}"))?;
+    diag!("event loop created");
     let proxy = event_loop.create_proxy();
 
     let cfg = &options.config;
@@ -304,6 +318,9 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
             })
         };
         let mut renderer = unsafe { GlRenderer::new(gl) }.map_err(|e| e.to_string())?;
+        diag!("GL renderer: {}", renderer.renderer_string());
+        diag!("GL version: {}", renderer.version_string());
+        diag!("GL surface: {}x{}", size.width, size.height);
         renderer.resize(size.width, size.height);
         (
             window,
@@ -324,12 +341,17 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         let size = window.inner_size();
         let scale = window.scale_factor();
         let surface = macos::MetalSurface::new(&window, size.width, size.height, scale)?;
-        // One-line startup diagnostic (not telemetry; stays on stderr).
-        eprintln!("koga: metal device: {}", surface.device_name());
+        diag!("metal device: {}", surface.device_name());
         (window, Backend { surface })
     };
 
     let size = window.inner_size();
+    diag!(
+        "window: physical={}x{} scale={}",
+        size.width,
+        size.height,
+        window.scale_factor()
+    );
 
     // -- Terminal + PTY ----------------------------------------------------
     let scale_factor = window.scale_factor();
@@ -343,6 +365,14 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     fs.set_ligatures(cfg.font.ligatures);
     fs.set_letter_spacing(cfg.font.letter_spacing * scale_factor as f32);
     let metrics = fs.metrics();
+    diag!(
+        "font: px={} cell={}x{} baseline={} scale={}",
+        base_px_size,
+        metrics.cell_width,
+        metrics.cell_height,
+        metrics.baseline,
+        scale_factor
+    );
     let pad_x = cfg.window.padding[0] * scale_factor as f32;
     let pad_y = cfg.window.padding[1] * scale_factor as f32;
     let cols = ((size.width as f32 - pad_x * 2.0) / metrics.cell_width).max(2.0) as usize;
@@ -602,7 +632,15 @@ fn spawn_tab(
         })
         .unwrap_or_else(|| "shell".to_string());
 
+    diag!(
+        "pty: spawning cmd={:?} cwd={:?} {}x{}",
+        spawn.command,
+        spawn.cwd,
+        cols,
+        rows
+    );
     let mut pty = PtySession::spawn(&spawn).map_err(|e| e.to_string())?;
+    diag!("pty: spawned ok (title={:?})", title);
     let mut reader = pty.take_reader();
     let pty_writer = pty.take_writer();
 

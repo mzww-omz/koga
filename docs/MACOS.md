@@ -101,6 +101,28 @@ koga --config <(printf '[terminal]\nterm = "xterm-256color"\n')
   sent to the PTY; candidate window positioning follows the cursor cell.
   Inline candidate windows are basic in this alpha.
 
+## Diagnostics (KOGA_DIAG=1)
+
+Set `KOGA_DIAG=1` in the environment to get a step-by-step startup trace
+on stderr (Metal device, CAMetalLayer configuration, shader library and
+pipeline creation, first drawable, first presented frame, font metrics,
+PTY spawn). Normal launches print nothing extra; diagnostics are never
+uploaded or persisted by koga itself.
+
+Two scripts automate the common cases:
+
+```sh
+# Full diagnostic report (system info, GPU, staged checklist, log file):
+scripts/diagnose-macos.sh
+
+# Smoke test: build .app, launch, screenshot, verify first frame:
+scripts/smoke-macos.sh
+```
+
+If the smoke test fails, the checklist in its output names the exact
+startup stage that did not complete; include the saved log when
+reporting the issue.
+
 ## Troubleshooting
 
 - **`error: linking with cc failed`** — install the Command Line Tools:
@@ -109,7 +131,8 @@ koga --config <(printf '[terminal]\nterm = "xterm-256color"\n')
   the build script ad-hoc signs the bundle; if you moved the binary
   without the bundle, re-run `scripts/build-macos.sh` or sign manually:
   `codesign --force --sign - target/*/koga.app`.
-- **Blank window** — run with `--foreground` and check stderr; report the
-  output. Also try `MtlDebugLayer` env vars documented by Apple
-  (`MTL_DEBUG_LAYER=1`) for Metal validation messages.
+- **Blank window** — run `scripts/diagnose-macos.sh` and check which
+  checklist line FAILs (device / layer / renderer / first drawable /
+  first frame). Also try Apple's Metal validation layer
+  (`MTL_DEBUG_LAYER=1`) for validation messages.
 - **Wrong font / CJK glyphs missing** — extend `[font].fallback`.

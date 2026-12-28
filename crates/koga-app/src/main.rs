@@ -210,9 +210,17 @@ fn print_diagnostics(config_path: &std::path::Path) {
             Err(_) => "INVALID",
         }
     );
-    println!("  renderer:          none (GUI runner not yet implemented)");
-    println!("  display backend:   none");
-    println!("  font backend:      none");
+    #[cfg(target_os = "macos")]
+    println!(
+        "  renderer:          Metal (koga-render-metal; runtime-verified only on macOS hardware)"
+    );
+    #[cfg(not(target_os = "macos"))]
+    println!("  renderer:          OpenGL 3.3 core (koga-render-gl via glutin)");
+    #[cfg(target_os = "macos")]
+    println!("  display backend:   winit + AppKit/CAMetalLayer");
+    #[cfg(not(target_os = "macos"))]
+    println!("  display backend:   winit (X11; Wayland not yet enabled)");
+    println!("  font backend:      fontdue + fontconfig discovery (koga-text)");
     println!("  pty backend:       portable-pty (POSIX PTY / ConPTY)");
     println!("  parser:            vte 0.14 (bounded OSC buffer)");
     let (imp, part, not) = koga_protocol::registry::summary();

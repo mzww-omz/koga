@@ -12,7 +12,9 @@ use objc2::runtime::ProtocolObject;
 use objc2::ClassType;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::CGSize;
-use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDrawable, MTLPixelFormat};
+use objc2_metal::{
+    MTLCreateSystemDefaultDevice, MTLDevice as _, MTLDrawable, MTLPixelFormat, MTLTexture as _,
+};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use raw_window_handle::{HasRawWindowHandle, RawWindowHandle};
 
@@ -20,11 +22,14 @@ use koga_render::Scene;
 use koga_render_metal::MetalRenderer;
 use koga_text::FontSystem;
 
+use crate::diag;
+
 /// Owns the CAMetalLayer attached to the winit window's content view and
 /// the Metal renderer that draws into its drawables.
 pub struct MetalSurface {
     layer: Retained<CAMetalLayer>,
     renderer: MetalRenderer,
+    frames_presented: u64,
 }
 
 impl MetalSurface {
@@ -54,6 +59,7 @@ impl MetalSurface {
 
         let device = MTLCreateSystemDefaultDevice()
             .ok_or_else(|| "koga: no default Metal device available".to_string())?;
+        diag!("metal: device created: {}", device.name());
 
         let layer = CAMetalLayer::layer();
         layer.setDevice(Some(&device));
@@ -67,14 +73,21 @@ impl MetalSurface {
         // VSync: display-synchronized presentation (matches the GL
         // backend's SwapInterval::Wait(1)).
         layer.setDisplaySyncEnabled(true);
+        diag!("metal: layer pixelFormat=BGRA8Unorm drawable={}x{} contentsScale={} displaySync=true framebufferOnly=true",
+            width, height, scale_factor);
 
         view.setWantsLayer(true);
         // CAMetalLayer is a CALayer subclass; upcast for setLayer.
         view.setLayer(Some(layer.as_super()));
 
         let renderer = MetalRenderer::new(MTLPixelFormat::BGRA8Unorm).map_err(|e| e.to_string())?;
+        diag!("metal: renderer ready (command queue, shader library, 3 pipelines)");
 
-        Ok(Self { layer, renderer })
+        Ok(Self {
+            layer,
+            renderer,
+            frames_presented: 0,
+        })
     }
 
     /// Update the drawable size after a window resize or DPI change.
@@ -94,13 +107,32 @@ impl MetalSurface {
         let Some(drawable) = self.layer.nextDrawable() else {
             // No drawable available right now (e.g. window occluded);
             // skip the frame rather than blocking.
+            if self.frames_presented == 0 {
+                diag!("metal: nextDrawable returned nil (occluded or not yet visible)");
+            }
             return;
         };
+        if self.frames_presented == 0 {
+            diag!(
+                "metal: first drawable acquired {}x{}",
+                drawable.texture().width(),
+                drawable.texture().height()
+            );
+        }
         let texture = drawable.texture();
         // Upcast CAMetalDrawable -> MTLDrawable for presentDrawable.
         let drawable_ref: &ProtocolObject<dyn CAMetalDrawable> = &drawable;
         let md: &ProtocolObject<dyn MTLDrawable> = drawable_ref.as_ref();
         self.renderer.render(scene, fs, &texture, md);
+        self.frames_presented += 1;
+        if self.frames_presented == 1 {
+            diag!(
+                "metal: first frame presented (draw_calls={} rect_verts={} glyph_verts={})",
+                self.renderer.last_draw_calls,
+                self.renderer.last_rect_vertices,
+                self.renderer.last_glyph_vertices
+            );
+        }
     }
 
     pub fn device_name(&self) -> String {

@@ -1310,10 +1310,10 @@ impl Terminal {
                 if let Some(&mode) = sub.first() {
                     let color = match mode {
                         5 => sub.get(1).map(|n| Color::Indexed(*n as u8)),
-                        2 => match (sub.get(1), sub.get(2), sub.get(3)) {
-                            (Some(r), Some(g), Some(b)) => Some(Color::Spec(
-                                crate::color::Rgb::new(*r as u8, *g as u8, *b as u8),
-                            )),
+                        2 => match &sub[if sub.len() >= 5 { 2 } else { 1 }..] {
+                            [r, g, b, ..] => Some(Color::Spec(crate::color::Rgb::new(
+                                *r as u8, *g as u8, *b as u8,
+                            ))),
                             _ => None,
                         },
                         _ => None,

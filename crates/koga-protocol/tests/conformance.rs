@@ -599,3 +599,22 @@ fn p0_mode_1048_cursor_only_no_grid_switch() {
     assert_eq!(t.cursor().point.col, 4);
     assert_eq!(screen_line(&t, 0), "primary");
 }
+
+#[test]
+fn fragmented_tui_colors_preserve_attributes_and_bce() {
+    use koga_core::{Color, Flags, Line, Rgb, Terminal};
+    let mut t = Terminal::new(8, 3, 0);
+    let mut p = koga_protocol::Processor::new();
+    for byte in b"\x1b[48;2;20;58;86m\x1b[2J\x1b[38;2;250;220;100;4:3;58;5;200mX\x1b[38:2::12:34:56;49mY\x1b[0mZ" {
+        p.feed(&[*byte], &mut t);
+    }
+    let row = t.grid().screen_line(Line(0));
+    assert_eq!(row.cell(0).fg, Color::Spec(Rgb::new(250, 220, 100)));
+    assert_eq!(row.cell(0).bg, Color::Spec(Rgb::new(20, 58, 86)));
+    assert_eq!(row.cell(0).underline_color, Color::Indexed(200));
+    assert!(!row.cell(0).flags.contains(Flags::DIM));
+    assert_eq!(row.cell(1).fg, Color::Spec(Rgb::new(12, 34, 56)));
+    assert_eq!(row.cell(1).bg, Color::Background);
+    assert_eq!(row.cell(2).fg, Color::Foreground);
+    assert_eq!(t.grid().screen_line(Line(2)).cell(7).bg, row.cell(0).bg);
+}

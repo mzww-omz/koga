@@ -424,23 +424,24 @@ impl<'a> Performer<'a> {
     // -- SGR ---------------------------------------------------------------------
 
     fn dispatch_sgr(&mut self, params: &Params) {
-        // Walk parameters; colon subparameters go through sgr_subparam.
-        let mut any = false;
+        // vte bounds the entire parameter list to 32 values. Keep scalar
+        // runs together so RGB/index operands never become attributes.
+        let mut scalars = [0; 32];
+        let mut count = 0;
         for sub in params.iter() {
-            any = true;
-            if sub.is_empty() {
-                self.term.sgr(&[0]);
-                continue;
-            }
-            if sub.len() == 1 {
-                self.term.sgr(&[sub[0]]);
+            if sub.len() <= 1 {
+                scalars[count] = sub.first().copied().unwrap_or(0);
+                count += 1;
             } else {
+                self.term.sgr(&scalars[..count]);
+                count = 0;
                 self.term.sgr_subparam(sub[0], &sub[1..]);
             }
         }
-        // Empty SGR (CSI m) means reset.
-        if !any {
+        if params.is_empty() {
             self.term.sgr(&[0]);
+        } else {
+            self.term.sgr(&scalars[..count]);
         }
     }
 

@@ -7,10 +7,11 @@ It aims to be small in size, broad in compatibility, and beautiful in
 every cell — a fast, lightweight terminal that stays out of the way of
 your shell, your tools, and your workflow.
 
-> **Current status: v0.1.0-alpha.2.** A working graphical terminal:
-> winit window, OpenGL renderer (Linux/Windows/BSD) and Metal renderer
-> (macOS), PTY integration, tabs, keyboard/mouse/IME input, TOML config
-> with hot reload, and background images — 254 tests pass. Verified on
+> **Current status: v0.1.0-alpha.2+ (Phase III dev).** A working
+> graphical terminal: winit window, OpenGL renderer (Linux/Windows/BSD)
+> and Metal renderer (macOS), PTY integration, tabs, keyboard/mouse/IME
+> input, TOML config with hot reload, background images, and color emoji
+> (CBDT/CBLC: Noto Color Emoji, Segoe UI Emoji) — 264 tests pass. Verified on
 > Linux x86_64 under Xvfb+llvmpipe (software rendering) with real X11
 > key events: shells, vim, less, tmux, git all run and render
 > correctly. The Metal path is type-checked for both macOS targets but
@@ -132,13 +133,15 @@ p50/p95/p99:
 | scroll_up (full screen) | ~0.5 µs |
 | erase_display(2) | ~9 µs |
 | Resize + reflow 100→60 cols | ~5 ms |
-| Search, 100k lines | ~120 ms (miss) / ~190 ms (hit) |
-| Release binary size | **1.2 MB** (target: ≤5 MB) |
+| Search, 100k lines | ~123 ms (miss, fat LTO) / ~190 ms (hit) |
+| Release binary size | headless **1.17 MB** · GUI **4.00 MB** (target: ≤5 MB) |
 
 These are koga-internal measurements, not comparisons against other
 terminals. No performance claim is made without measurement; GUI-side
-metrics (input latency, frame times, idle CPU) do not exist yet because
-the GUI runner does not exist yet.
+metrics (input latency, frame times, idle CPU) are not yet measured.
+Software rendering (llvmpipe) numbers are reference values only, not
+GPU performance. See [docs/SIZE.md](docs/SIZE.md) for the binary size
+report and profile experiments.
 
 ## Documentation
 

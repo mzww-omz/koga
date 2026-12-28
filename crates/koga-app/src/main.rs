@@ -40,6 +40,10 @@ OPTIONS:
     --diagnostics          Print platform diagnostics and exit
     --protocols <json|md>  Dump the protocol registry and exit
     --headless             Run without a GUI; print the final screen as text
+    --cols N               Override grid columns (headless/GUI)
+    --rows N               Override grid rows (headless/GUI)
+    --dump-state <PATH>    With --headless: write full JSON terminal-state
+                           dump after the run (differential verification)
 
 The GUI runner (winit + Metal/OpenGL renderers) is under development;
 see docs/PLATFORM_SUPPORT.md for the current verification status."
@@ -61,6 +65,9 @@ fn real_main() -> Result<u8, String> {
     let mut working_dir: Option<std::path::PathBuf> = None;
     let mut command: Option<Vec<String>> = None;
     let mut headless = false;
+    let mut cols_override: Option<u16> = None;
+    let mut rows_override: Option<u16> = None;
+    let mut dump_state: Option<std::path::PathBuf> = None;
     #[allow(unused_variables, unused_assignments)]
     let mut smoke_duration: Option<std::time::Duration> = None;
     #[allow(unused_variables, unused_assignments)]
@@ -127,6 +134,30 @@ fn real_main() -> Result<u8, String> {
                 return Ok(0);
             }
             "--headless" => headless = true,
+            "--cols" => {
+                i += 1;
+                cols_override = Some(
+                    args.get(i)
+                        .ok_or("--cols requires a number")?
+                        .parse()
+                        .map_err(|_| "--cols requires a number")?,
+                );
+            }
+            "--rows" => {
+                i += 1;
+                rows_override = Some(
+                    args.get(i)
+                        .ok_or("--rows requires a number")?
+                        .parse()
+                        .map_err(|_| "--rows requires a number")?,
+                );
+            }
+            "--dump-state" => {
+                i += 1;
+                dump_state = Some(std::path::PathBuf::from(
+                    args.get(i).ok_or("--dump-state requires a path")?,
+                ));
+            }
             "--smoke-test" => {
                 i += 1;
                 let secs: u64 = args
@@ -174,10 +205,11 @@ fn real_main() -> Result<u8, String> {
 
     if headless {
         let opts = HeadlessOptions {
-            cols: config.window.columns,
-            rows: config.window.lines,
+            cols: cols_override.unwrap_or(config.window.columns),
+            rows: rows_override.unwrap_or(config.window.lines),
             command,
             cwd: working_dir,
+            dump_state_path: dump_state,
             ..Default::default()
         };
         let outcome = headless::run(&opts, &config)?;

@@ -115,6 +115,10 @@ pub struct Terminal {
     /// support is compiled in (the protocol feature gate lives in
     /// koga-protocol, which core cannot see).
     sixel_capable: bool,
+    /// Pixel dimensions of the text area, when the app layer knows them
+    /// (GUI). Used for XTWINOPS pixel-size reports (CSI 14 t). Headless
+    /// runs leave this unset and do not answer pixel queries.
+    pixel_size: Option<(u32, u32)>,
 }
 
 impl Terminal {
@@ -152,6 +156,7 @@ impl Terminal {
             next_placement_id: 0,
             aggregate_image_bytes: 0,
             sixel_capable: false,
+            pixel_size: None,
         }
     }
 
@@ -1537,6 +1542,105 @@ impl Terminal {
         let prefix = if dec { "?" } else { "" };
         let resp = format!("\x1b[{prefix}{mode};{value}$y");
         self.queue_response(resp.as_bytes());
+    }
+
+    /// Set the pixel dimensions of the text area (GUI only). Enables
+    /// XTWINOPS CSI 14 t pixel-size reports.
+    pub fn set_pixel_size(&mut self, width: u32, height: u32) {
+        self.pixel_size = Some((width, height));
+    }
+
+    /// Current text-area pixel size, if known.
+    pub fn pixel_size(&self) -> Option<(u32, u32)> {
+        self.pixel_size
+    }
+
+    /// Serialize the current pen (SGR) state as SGR parameters, for
+    /// DECRQSS SGR responses. Matches the xterm convention of a leading
+    /// `0` followed by the active attribute codes; default colors are
+    /// omitted. The result always reproduces the current rendition when
+    /// replayed, which is what DECRQSS promises.
+    pub fn sgr_state_string(&self) -> String {
+        use crate::cell::Flags;
+        let pen = &self.cursor.pen;
+        let mut params: Vec<String> = vec!["0".to_string()];
+        let f = pen.flags;
+        if f.contains(Flags::BOLD) {
+            params.push("1".into());
+        }
+        if f.contains(Flags::DIM) {
+            params.push("2".into());
+        }
+        if f.contains(Flags::ITALIC) {
+            params.push("3".into());
+        }
+        if f.contains(Flags::BLINK) {
+            params.push("5".into());
+        }
+        if f.contains(Flags::INVERSE) {
+            params.push("7".into());
+        }
+        if f.contains(Flags::HIDDEN) {
+            params.push("8".into());
+        }
+        if f.contains(Flags::STRIKETHROUGH) {
+            params.push("9".into());
+        }
+        match f.underline() {
+            crate::cell::UnderlineStyle::None => {}
+            crate::cell::UnderlineStyle::Single => params.push("4".into()),
+            crate::cell::UnderlineStyle::Double => params.push("4:2".into()),
+            crate::cell::UnderlineStyle::Curly => params.push("4:3".into()),
+            crate::cell::UnderlineStyle::Dotted => params.push("4:4".into()),
+            crate::cell::UnderlineStyle::Dashed => params.push("4:5".into()),
+        }
+        if f.contains(Flags::UNDERLINE_COLOR) {
+            push_color_params(&mut params, &pen.underline_color, 58);
+        }
+        push_color_params(&mut params, &pen.fg, 38);
+        push_color_params(&mut params, &pen.bg, 48);
+        params.join(";")
+    }
+
+    /// DECSCUSR style number (0-6) for the current cursor style, for
+    /// DECRQSS DECSCUSR responses. `Hidden` has no DECSCUSR equivalent
+    /// and returns None (the query is answered as invalid).
+    pub fn decscusr_number(&self) -> Option<u8> {
+        match self.cursor.style {
+            crate::cursor::CursorStyle::BlinkingBlock => Some(1),
+            crate::cursor::CursorStyle::Block => Some(2),
+            crate::cursor::CursorStyle::BlinkingUnderline => Some(3),
+            crate::cursor::CursorStyle::Underline => Some(4),
+            crate::cursor::CursorStyle::BlinkingBeam => Some(5),
+            crate::cursor::CursorStyle::Beam => Some(6),
+            crate::cursor::CursorStyle::Hidden => None,
+        }
+    }
+
+    /// Current DECSCA protection state (for DECRQSS DECSCA responses).
+    pub fn protection(&self) -> bool {
+        self.cursor.pen.flags.contains(crate::cell::Flags::PROTECTED)
+    }
+}
+
+/// Push SGR parameters reproducing `color` onto `params`, using `base`
+/// (38 = fg, 48 = bg, 58 = underline color). Default colors (the
+/// terminal's configured foreground/background) are omitted, matching
+/// the xterm DECRQSS convention.
+fn push_color_params(params: &mut Vec<String>, color: &Color, base: u16) {
+    match color {
+        Color::Foreground | Color::Background | Color::Cursor => {}
+        Color::Named(n) => {
+            if *n < 8 {
+                params.push(format!("{}", base - 8 + *n as u16));
+            } else {
+                params.push(format!("{}", base + 52 + (*n as u16 - 8)));
+            }
+        }
+        Color::Indexed(n) => params.push(format!("{base};5;{n}")),
+        Color::Spec(rgb) => {
+            params.push(format!("{base};2;{};{};{}", rgb.r, rgb.g, rgb.b))
+        }
     }
 }
 

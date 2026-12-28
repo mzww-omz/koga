@@ -1,0 +1,12 @@
+# Controlled koga configuration for differential testing (Phase VII).
+# Fixed geometry is overridden per-run via --cols/--rows; colors and
+# behavior stay at defaults so results are comparable across runs.
+[window]
+columns = 80
+lines = 24
+
+[terminal]
+term = "xterm-256color"
+
+[scrolling]
+history = 10000

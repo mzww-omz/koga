@@ -26,6 +26,9 @@ pub struct HeadlessOptions {
     pub timeout: Duration,
     /// Forward this process's stdin to the child.
     pub forward_stdin: bool,
+    /// Write a full JSON terminal-state dump here after the run
+    /// (Phase VII differential verification).
+    pub dump_state_path: Option<std::path::PathBuf>,
 }
 
 impl Default for HeadlessOptions {
@@ -37,6 +40,7 @@ impl Default for HeadlessOptions {
             cwd: None,
             timeout: Duration::from_secs(30),
             forward_stdin: false,
+            dump_state_path: None,
         }
     }
 }
@@ -214,6 +218,11 @@ pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, S
     drop(writer);
     let _ = reader_thread.join();
 
+    if let Some(path) = &opts.dump_state_path {
+        let json = crate::state_dump::dump_state_json(&term);
+        std::fs::write(path, json).map_err(|e| format!("state dump: {e}"))?;
+    }
+
     let screen = crate::screen_to_string(&term);
     let mut full_text = String::new();
     for (line, row) in term.grid().iter_all() {
@@ -248,6 +257,7 @@ mod tests {
             cwd: None,
             timeout: Duration::from_secs(10),
             forward_stdin: false,
+            dump_state_path: None,
         };
         run(&opts, &Config::default()).expect("headless run")
     }
@@ -418,6 +428,7 @@ mod real_app_tests {
             cwd: None,
             timeout: Duration::from_secs(20),
             forward_stdin: false,
+            dump_state_path: None,
         };
         let mut config = Config::default();
         config.terminal.env = vec![format!("TERMINFO={}", tdir.display())];

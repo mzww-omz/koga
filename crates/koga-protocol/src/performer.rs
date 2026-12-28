@@ -305,7 +305,8 @@ impl<'a> Performer<'a> {
 
     /// DECRQSS: respond `DCS 1 $ r <seq> ST` for recognized requests,
     /// `DCS 0 $ r <seq> ST` (invalid) otherwise. Never claim support for
-    /// sequences we do not implement.
+    /// sequences we do not implement, and never report state we do not
+    /// actually hold (a false "valid" response is worse than invalid).
     fn dec_rqss(&mut self, req: &[u8]) {
         let req_str = String::from_utf8_lossy(req).to_string();
         let response = match req_str.as_str() {
@@ -316,9 +317,18 @@ impl<'a> Performer<'a> {
                 let bottom = region.end.0 + 1;
                 format!("\x1bP1$r{top};{bottom}r\x1b\\")
             }
-            // SGR state: report reset rendition (we do not track a full
-            // rendition transcript; report default state honestly).
-            "m" => "\x1bP1$r0m\x1b\\".to_string(),
+            // SGR state: report the actual current pen rendition.
+            "m" => format!("\x1bP1$r{}m\x1b\\", self.term.sgr_state_string()),
+            // DECSCUSR query: report current cursor style.
+            " q" => match self.term.decscusr_number() {
+                Some(n) => format!("\x1bP1$r{n} q\x1b\\"),
+                None => "\x1bP0$r q\x1b\\".to_string(),
+            },
+            // DECSCA query: report current protection state.
+            "\" q" => {
+                let v = if self.term.protection() { 1 } else { 0 };
+                format!("\x1bP1$r{v}\" q\x1b\\")
+            }
             _ => format!("\x1bP0$r{req_str}\x1b\\"),
         };
         self.term.queue_response(response.as_bytes());
@@ -398,6 +408,17 @@ impl<'a> Performer<'a> {
                 self.term.erase_line_selective(mode);
             }
             (b'>', [], 'c') => self.term.send_da2(0),
+            (b'>', [], 'q') => {
+                // XTVERSION: query terminal name and version.
+                // xterm: `DCS > | XTerm(390) ST`; kitty: `kitty(0.32.2)`.
+                if Self::param_or(params, 0, 0) == 0 {
+                    let resp = format!(
+                        "\x1bP>|koga({})\x1b\\",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    self.term.queue_response(resp.as_bytes());
+                }
+            }
             (b'>', [], 'm') => {
                 // modifyOtherKeys: accept and store (input side is app-layer).
                 self.modify_other_keys = Self::param_or(params, 0, 0) as u8;
@@ -649,12 +670,26 @@ impl Perform for Performer<'_> {
             ([], 's') => self.term.save_cursor(), // ANSI.SYS convention
             ([], 'u') => self.term.restore_cursor(),
             ([], 't') => {
-                // Window manipulation: only report text area size (18).
-                if Self::param(params, 0) == Some(18) {
-                    let resp = format!("\x1b[8;{};{}t", self.term.rows(), self.term.cols());
-                    self.term.queue_response(resp.as_bytes());
+                // Window manipulation: report text area size in cells
+                // (18) and, when the app layer knows the pixel geometry,
+                // in pixels (14). All other window ops ignored (no
+                // remote window control).
+                match Self::param(params, 0) {
+                    Some(18) => {
+                        let resp =
+                            format!("\x1b[8;{};{}t", self.term.rows(), self.term.cols());
+                        self.term.queue_response(resp.as_bytes());
+                    }
+                    Some(14) => {
+                        if let Some((w, h)) = self.term.pixel_size() {
+                            let resp = format!("\x1b[4;{h};{w}t");
+                            self.term.queue_response(resp.as_bytes());
+                        }
+                        // Headless: pixel geometry unknown — stay silent
+                        // rather than fabricate a value.
+                    }
+                    _ => {}
                 }
-                // All other window ops ignored (no remote window control).
             }
             ([], '@') => {
                 let n = Self::param_or(params, 0, 1) as usize;
@@ -782,6 +817,7 @@ fn str_to_hex(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Processor;
 
     #[test]
     fn base64_roundtrip() {
@@ -797,5 +833,98 @@ mod tests {
         assert_eq!(hex_to_bytes("4142").unwrap(), b"AB");
         assert!(hex_to_bytes("414").is_none());
         assert_eq!(str_to_hex("AB"), "4142");
+    }
+
+    fn feed_str(p: &mut Processor, t: &mut Terminal, s: &str) {
+        p.feed(s.as_bytes(), t);
+    }
+
+    #[test]
+    fn decrqss_sgr_reports_actual_state() {
+        // Phase VII defect: DECRQSS SGR hardcoded `0m` regardless of the
+        // real pen state. References (xterm, kitty) report actual state.
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1b[1;31;4m");
+        feed_str(&mut p, &mut t, "\x1bP$qm\x1b\\");
+        let resp = String::from_utf8(t.take_response()).unwrap();
+        assert!(
+            resp.starts_with("\x1bP1$r"),
+            "expected valid response, got {resp:?}"
+        );
+        assert!(resp.contains('1'), "bold missing: {resp:?}");
+        assert!(resp.contains("31"), "red fg missing: {resp:?}");
+        assert!(resp.contains('4'), "underline missing: {resp:?}");
+        assert!(!resp.contains("0m\x1b"), "hardcoded default: {resp:?}");
+    }
+
+    #[test]
+    fn decrqss_sgr_default_state() {
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1bP$qm\x1b\\");
+        let resp = String::from_utf8(t.take_response()).unwrap();
+        assert_eq!(resp, "\x1bP1$r0m\x1b\\");
+    }
+
+    #[test]
+    fn decrqss_decscusr_reports_style() {
+        // Phase VII gap: koga answered invalid; kitty and xterm both
+        // report the current DECSCUSR style.
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1b[5 q"); // blinking beam
+        feed_str(&mut p, &mut t, "\x1bP$q q\x1b\\");
+        let resp = String::from_utf8(t.take_response()).unwrap();
+        assert_eq!(resp, "\x1bP1$r5 q\x1b\\");
+    }
+
+    #[test]
+    fn decrqss_decscusr_default() {
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1bP$q q\x1b\\");
+        let resp = String::from_utf8(t.take_response()).unwrap();
+        // Default cursor style is a steady block (DECSCUSR 2), like xterm.
+        assert_eq!(resp, "\x1bP1$r2 q\x1b\\");
+    }
+
+    #[test]
+    fn xtversion_responds() {
+        // Phase VII gap: koga was silent; both references answer.
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1b[>0q");
+        let resp = String::from_utf8(t.take_response()).unwrap();
+        assert!(resp.starts_with("\x1bP>|koga("), "got {resp:?}");
+        assert!(resp.ends_with(")\x1b\\"), "got {resp:?}");
+    }
+
+    #[test]
+    fn xtwinops_14_silent_without_pixel_size() {
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1b[14t");
+        assert!(t.take_response().is_empty());
+    }
+
+    #[test]
+    fn xtwinops_14_reports_pixels_when_known() {
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        t.set_pixel_size(640, 384);
+        feed_str(&mut p, &mut t, "\x1b[14t");
+        let resp = String::from_utf8(t.take_response()).unwrap();
+        assert_eq!(resp, "\x1b[4;384;640t");
+    }
+
+    #[test]
+    fn decrqss_decstbm_still_works() {
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1b[3;20r");
+        feed_str(&mut p, &mut t, "\x1bP$qr\x1b\\");
+        let resp = String::from_utf8(t.take_response()).unwrap();
+        assert_eq!(resp, "\x1bP1$r3;20r\x1b\\");
     }
 }

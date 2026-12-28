@@ -11,6 +11,7 @@
 //!   not-yet-implemented target — see docs/PLATFORM_SUPPORT.md.
 
 pub mod headless;
+pub mod state_dump;
 
 use koga_core::grid::Line;
 use koga_core::terminal::Terminal;

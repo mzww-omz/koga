@@ -1,0 +1,10 @@
+[package]
+name = "koga-protocol"
+description = "koga protocol layer: vte parser performer, responses, protocol registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+koga-core = { path = "../koga-core" }
+vte.workspace = true

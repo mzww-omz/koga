@@ -1,0 +1,10 @@
+[package]
+name = "koga-pty"
+description = "koga PTY layer: cross-platform child process and terminal I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+portable-pty.workspace = true
+libc.workspace = true

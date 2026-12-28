@@ -1,0 +1,13 @@
+[package]
+name = "koga-core"
+description = "koga terminal core: grid, cells, cursor, modes, scrollback, reflow, selection, search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
+
+[features]
+default = []

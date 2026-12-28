@@ -93,6 +93,16 @@ SCENARIOS = {
         ("wait", 1.0),
         ("finish",),
     ],
+    # Coding-agent TUI startup, UNAUTHENTICATED mode: empty scratch HOME,
+    # type into the input box but never press Enter (no prompt is
+    # submitted, no API is invoked). The startup/auth screen and input
+    # handling are the comparison targets.
+    "agent-startup": [
+        ("wait", 4.0),
+        ("send", b"hello"),
+        ("wait", 1.0),
+        ("finish",),
+    ],
     "htop-quit": [
         ("wait", 2.0),
         ("send", b"/"),  # search prompt

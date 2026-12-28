@@ -48,6 +48,17 @@ APPS=(
 "unicode|unicode-demo|bash --norc -i"
 )
 [ -n "$YAZI" ] && APPS+=("yazi|yazi-quit|$YAZI/yazi /tmp/koga-files")
+# Coding agents (P0). UNAUTHENTICATED local mode only: isolated scratch
+# HOME (reset before every lane), typing without Enter — no credentials
+# are acquired and no paid API is invoked. WezTerm/Ghostty downloads
+# returned 404 (9-byte 'Not Found' files in $TOOLS) — unavailable.
+AGENT_HOME=/tmp/koga-agent-home
+[ -x "$HOME/.local/bin/vibe" ] && \
+    APPS+=("vibe|agent-startup|env HOME=$AGENT_HOME $HOME/.local/bin/vibe")
+[ -x "$TOOLS/node-agents/node_modules/.bin/opencode" ] && \
+    APPS+=("opencode|agent-startup|env HOME=$AGENT_HOME $TOOLS/node-agents/node_modules/.bin/opencode")
+[ -x "$TOOLS/node-agents/node_modules/.bin/codex" ] && \
+    APPS+=("codex|agent-startup|env HOME=$AGENT_HOME $TOOLS/node-agents/node_modules/.bin/codex")
 [ -x "$TOOLS/lazygit" ] || APPS=("${APPS[@]/lazygit|*/}")
 
 # Reset all mutable scratch state. Called before EVERY lane so both
@@ -80,6 +91,10 @@ reset_state() {
     printf 'ccc\n' > /tmp/koga-files/gamma.txt
     mkdir -p /tmp/koga-files/subdir
     printf 'ddd\n' > /tmp/koga-files/subdir/delta.txt
+    # Coding agents: isolated scratch HOME, reset before every lane so
+    # both terminals see identical (empty) first-run state.
+    rm -rf /tmp/koga-agent-home
+    mkdir -p /tmp/koga-agent-home
 }
 reset_state
 

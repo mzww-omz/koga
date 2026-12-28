@@ -1,0 +1,4 @@
+shot1 rc=0
+boxes2 rc=0
+text2 rc=0
+wide2 rc=0

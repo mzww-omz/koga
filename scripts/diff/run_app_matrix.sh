@@ -175,6 +175,18 @@ run_one() {
                 # manual structure review rather than claiming a defect.
                 echo "PARTIAL $name (dynamic system metrics; see text-diff.txt for structure review)" | tee -a "$OUT/summary.txt"
                 PARTIAL=$((PARTIAL+1))
+            elif [ "$name" = tmux ] || [ "$name" = ranger ]; then
+                # Their status bars include the current wall-clock minute.
+                # Preserve the raw diff, then require a second comparison
+                # with only HH:MM fields normalized before calling this a
+                # dynamic-data PARTIAL rather than a terminal defect.
+                if python3 "$HERE/compare_text.py" "$run/kitty.screen.txt" "$run/koga.screen.txt" \
+                    --cols=80 --normalize-clock >"$run/text-diff-clock-normalized.txt" 2>&1; then
+                    echo "PARTIAL $name (wall-clock minute differs; clock-normalized screens identical; raw diff preserved)" | tee -a "$OUT/summary.txt"
+                    PARTIAL=$((PARTIAL+1))
+                else
+                    FAIL=$((FAIL+1)); echo "FAIL $name (differences remain after clock normalization)" | tee -a "$OUT/summary.txt"
+                fi
             else
                 FAIL=$((FAIL+1)); echo "FAIL $name" | tee -a "$OUT/summary.txt"
             fi ;;

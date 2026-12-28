@@ -3,10 +3,12 @@
   "command": [
     "sh",
     "-c",
-    "tmux -L koga-test-411222 new-session"
+    "tmux -L koga-test-903566 new-session"
   ],
   "cols": 80,
   "rows": 24,
+  "env_columns": "80",
+  "env_lines": "24",
   "term": "xterm-kitty",
   "bytes": 2621,
   "marks": []

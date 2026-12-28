@@ -1,0 +1,25 @@
+PASS bash
+PASS zsh
+PASS fish
+PASS vim
+PASS nvim
+PASS nano
+PASS tmux
+PARTIAL htop (dynamic system metrics; see text-diff.txt for structure review)
+PARTIAL btop (dynamic system metrics; see text-diff.txt for structure review)
+PASS lazygit
+PASS fzf
+PASS tig
+PASS ranger
+PASS nnn
+PASS less
+PASS man
+PASS python3
+PASS node
+PASS git-add-p
+PASS unicode
+PASS yazi
+PASS vibe
+PASS opencode
+PASS codex
+=== app matrix summary: PASS=22 PARTIAL=2 FAIL=0 BLOCKED=0 ===

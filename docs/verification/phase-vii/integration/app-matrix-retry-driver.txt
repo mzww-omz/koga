@@ -1,0 +1,6 @@
+FAIL tmux
+PASS tig
+PASS ranger
+PASS opencode
+PASS codex
+=== app matrix summary: PASS=4 PARTIAL=0 FAIL=1 BLOCKED=0 ===

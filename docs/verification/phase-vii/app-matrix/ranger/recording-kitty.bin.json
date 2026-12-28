@@ -7,7 +7,9 @@
   ],
   "cols": 80,
   "rows": 24,
+  "env_columns": "80",
+  "env_lines": "24",
   "term": "xterm-kitty",
-  "bytes": 1629,
+  "bytes": 2036,
   "marks": []
 }

@@ -4,7 +4,7 @@
   "title": "Vibe",
   "icon_name": "Vibe",
   "cwd": null,
-  "cursor": {"row": 15, "col": 47, "visible": false, "style": "Block", "fg": "fg", "bg": "bg"},
+  "cursor": {"row": 15, "col": 52, "visible": false, "style": "Block", "fg": "fg", "bg": "bg"},
   "modes": {"insert": false, "lnm": false, "app_cursor": false, "origin": false, "autowrap": true, "cursor_visible": false, "reverse_video": false, "lr_margin": false, "focus_reporting": true, "bracketed_paste": true, "mouse": "AnyEvent", "mouse_encoding": "Sgr"},
   "scroll_region": {"top": 0, "bottom": 23},
   "active_grid": "Alternate",

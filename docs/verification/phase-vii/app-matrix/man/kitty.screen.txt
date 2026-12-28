@@ -1,16 +1,24 @@
-                                                                         Report any translation bugs to <https://translationproject.org/team/>
+LS(1)                            User Commands                           LS(1)
 
-                                                              COPYRIGHT
-                                                                              Copyright  ©  2023  Free Software Foundation, Inc.  License GPLv3+: GNU
-                                                                            GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
-                                                              This is free software: you are free  to  change  and  redistribute  it.
-                                                            There is NO WARRANTY, to the extent permitted by law.
+NAME
+       ls - list directory contents
 
-                                 SEE ALSO
-                                                dircolors(1)
+SYNOPSIS
+       ls [OPTION]... [FILE]...
 
-                                                                   Full documentation <https://www.gnu.org/software/coreutils/ls>
-                                                        or available locally via: info '(coreutils) ls invocation'
+DESCRIPTION
+       List  information  about  the FILEs (the current directory by default).
+       Sort entries alphabetically if none of -cftuvSUX nor --sort  is  speci‐
+       fied.
 
-                                  GNU coreutils 9.4                 August 2026                            LS(1)
+       Mandatory  arguments  to  long  options are mandatory for short options
+       too.
 
+       -a, --all
+              do not ignore entries starting with .
+
+       -A, --almost-all
+              do not list implied . and ..
+
+       --author
+Pattern not found  (press RETURN)

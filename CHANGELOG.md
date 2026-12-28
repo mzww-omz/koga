@@ -12,12 +12,20 @@ for why.
 Verified by differential testing against kitty 0.32.2 / xterm 390
 (screenshot differentials, DSR query probes, driven real-application
 sessions); evidence in `docs/verification/phase-vii/`. 12 root-caused
-defects fixed this phase; 351 tests pass; corpus 44 PASS / 3
+defects fixed this phase; 360 tests pass; corpus 44 PASS / 3
 arbitrated KNOWN-DIFF / 0 FAIL; app matrix 22 PASS / 2 PARTIAL /
 0 FAIL across 24 real applications; 4 screenshot fixtures PASS.
+Remote Phase VI/compatibility work was merged in `da59161` and the
+complete differential matrix was re-run on the integrated HEAD.
 
 ### Fixed
 
+- **Differential harness geometry**: the app driver now pins
+  `COLUMNS=80`/`LINES=24` as well as the PTY ioctl size and records both
+  in metadata. This prevents a background runner's inherited 120x40
+  environment from invalidating tig/OpenCode comparisons. Clock-only
+  status-bar diffs have an explicit normalized secondary comparison;
+  raw diffs remain preserved.
 - **SGR extended colors (critical)**: semicolon-form `38;5;N`,
   `38;2;R;G;B`, `48;5;N` were never applied — parameters were
   dispatched individually, so `38;5;196` set BLINK instead of color

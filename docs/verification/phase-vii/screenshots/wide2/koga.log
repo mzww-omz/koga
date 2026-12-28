@@ -7,6 +7,6 @@
 [koga-diag] window: physical=808x488 scale=1
 [koga-diag] font: px=16 cell=10x19 baseline=15 scale=1
 [koga-diag] resize window to fit 80x24 grid: 808x488 -> 800x456
-[koga-diag] pty: spawning cmd=Some(["sh", "-c", "stty raw -echo; cat '/tmp/fix/wide2.bin'; printf '\\033[?25l'; sleep 30"]) cwd=None 80x24
+[koga-diag] pty: spawning cmd=Some(["sh", "-c", "stty raw -echo; cat '/home/coder/koga/docs/verification/phase-vii/screenshots/wide2.bin'; printf '\\033[?25l'; sleep 30"]) cwd=None 80x24
 [koga-diag] pty: spawned ok (title="sh")
-koga: screenshot saved to /tmp/shots/wide2e/koga.png
+koga: screenshot saved to /tmp/koga-merge-screenshots/wide2/koga.png

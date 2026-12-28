@@ -249,6 +249,12 @@ def main():
     except termios.error:
         stdin_attrs = None
 
+    # Applications such as tig and OpenCode may prefer COLUMNS/LINES over
+    # TIOCSWINSZ. Background runners can export their own geometry (for
+    # example 120x40), so pin both channels to the scenario's 80x24 grid.
+    os.environ["COLUMNS"] = str(COLS)
+    os.environ["LINES"] = str(ROWS)
+
     pid, fd = pty.fork()
     if pid == 0:
         # Child: exec the application.
@@ -360,6 +366,8 @@ def main():
                 "command": cmd,
                 "cols": COLS,
                 "rows": ROWS,
+                "env_columns": os.environ.get("COLUMNS", ""),
+                "env_lines": os.environ.get("LINES", ""),
                 "term": os.environ.get("TERM", ""),
                 "bytes": len(recorded),
                 "marks": marks,

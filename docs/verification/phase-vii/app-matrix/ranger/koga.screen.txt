@@ -1,24 +1,24 @@
 coder@cw-1f4eed68320e46dc817e7273 /tmp/koga-files/alpha.txt
- corpus-~  subdir                    1  aaa
- corpus-~  alpha.txt               4 B
- ev-query  beta.txt                4 B
- ev-quer~  gamma.txt               4 B
- ev-sgr
- ev-smoke
+ ev-sgr    subdir                    1  aaa
+ ev-smoke  alpha.txt               4 B
+ final-a~  beta.txt                4 B
+ final-c~  gamma.txt               4 B
+ final-s~
  f~.coder
  fix
  jbm
  kitty~.2
+ koga-ag~
  koga-cfg
  koga-di~
  koga-di~
  koga-fi~
  koga-gi~
+ koga-me~
+ koga-me~
+ koga-me~
  koga-te~
  lazygit~
  lazygit~
  lazygit~
- lazygit~
- lazygit~
- lazygit~
--rw-r----- 1 coder coder 4B 2026-12-28 14:43        12B sum, 226G free  2/4  All
+-rw-r----- 1 coder coder 4B 2026-12-28 23:45        12B sum, 222G free  2/4  All

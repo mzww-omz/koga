@@ -16,9 +16,13 @@ normalization:
     they report blank cells)
   - trailing empty lines are dropped
 
-Usage: compare_text.py <reference.txt> <koga.txt> [--tab-mode=M] [--cols=N] [--verbose]
+Usage: compare_text.py <reference.txt> <koga.txt> [--tab-mode=M] [--cols=N] [--verbose] [--normalize-clock]
 Exit 0 = identical, 1 = differences (diff printed to stdout),
 2 = usage/io error.
+
+--normalize-clock replaces HH:MM wall-clock fields with <TIME> before
+comparison. It is only for a documented secondary comparison of dynamic
+status bars; the raw comparison remains the default and is preserved.
 """
 import sys
 
@@ -96,8 +100,17 @@ def main():
     ref = load(args[0], cols, tab_mode, is_reference=True)
     koga = load(args[1], cols, tab_mode, is_reference=False)
 
+    normalize_clock = "--normalize-clock" in sys.argv
+    if normalize_clock:
+        import re
+        ref = [re.sub(r"\b\d{2}:\d{2}\b", "<TIME>", ln) for ln in ref]
+        koga = [re.sub(r"\b\d{2}:\d{2}\b", "<TIME>", ln) for ln in koga]
+
     if ref == koga:
-        print(f"IDENTICAL ({len(ref)} lines)")
+        if normalize_clock:
+            print(f"IDENTICAL AFTER CLOCK NORMALIZATION ({len(ref)} lines)")
+        else:
+            print(f"IDENTICAL ({len(ref)} lines)")
         return 0
 
     print(f"DIFFER: reference {len(ref)} lines vs koga {len(koga)} lines")

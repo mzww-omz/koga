@@ -1,6 +1,6 @@
 {
-  "ref": "/tmp/shots/wide2e/kitty.png",
-  "koga": "/tmp/shots/wide2e/koga.png",
+  "ref": "/tmp/koga-merge-screenshots/wide2/kitty.png",
+  "koga": "/tmp/koga-merge-screenshots/wide2/koga.png",
   "cols": 80,
   "rows": 24,
   "cell_ref": [

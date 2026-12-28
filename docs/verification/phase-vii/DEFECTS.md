@@ -207,6 +207,26 @@ produced false PASS/FAIL results:
   boundaries, peak/hue-aware color classification, arbitration
   sidecars.
 
+## D13. App-matrix geometry inheritance and clock-only diffs (methodology) — FIXED
+
+- **Found**: the first post-merge matrix run failed tig, ranger,
+  OpenCode, and Codex. Recordings contained 120-column/40-row cursor
+  positions despite the scenario's 80x24 PTY setting. A direct probe
+  showed the background runner exported `COLUMNS=120 LINES=40`.
+- **Root cause**: applications such as tig and OpenCode may prefer
+  `COLUMNS`/`LINES` over `TIOCSWINSZ`; the driver controlled only the
+  ioctl channel, so both lanes could render a different geometry.
+  Separately, tmux/ranger status bars contain the current minute, which
+  can change between sequential lanes.
+- **Fix**: `drive.py` pins `COLUMNS=80` and `LINES=24` before `pty.fork`
+  and records both in recording metadata. A documented secondary
+  `--normalize-clock` comparison handles only HH:MM status-bar fields;
+  raw diffs are preserved and non-clock differences still fail.
+- **Verified**: retry and final full matrix recordings contain 80x24
+  metadata; final result 22 PASS / 2 PARTIAL (live htop/btop metrics) /
+  0 FAIL / 0 BLOCKED. The initial tig geometry mismatch remained FAIL
+  under clock normalization (negative control). See `integration/`.
+
 ---
 
 ## Arbitrated reference disagreements (KNOWN-DIFF)

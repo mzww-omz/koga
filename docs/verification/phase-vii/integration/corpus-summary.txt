@@ -1,0 +1,48 @@
+PASS alt-screen-1047-1048
+PASS alt-screen-1049
+PASS bce-erase
+PASS c0-ignored
+PASS c1-controls
+PASS charset-dec-special
+PASS combining-clusters
+PASS csi-colon-sgr
+PASS csi-omitted-params
+PASS cup-clamp
+PASS cursor-save-restore
+PASS decaln
+PASS decsc-restores-rendition
+PASS decset-decrst-modes
+PASS decstr-soft-reset
+KNOWN-DIFF deferred-wrap-cursor-move (arbitrated: koga follows xterm/spec)
+PASS deferred-wrap
+PASS emoji-widths
+PASS erase-variants
+PASS fragmented-escape
+PASS index-at-margin
+PASS insert-delete-chars
+PASS insert-delete-lines
+PASS insert-mode-irm
+PASS lr-margin-mode
+KNOWN-DIFF malformed-sequences (arbitrated: koga follows xterm/spec)
+PASS origin-mode
+PASS osc-malformed
+PASS osc-title-and-hyperlink
+PASS rectangular-ops
+PASS reverse-video-mode
+PASS ris-hard-reset
+PASS scroll-region-su-sd
+PASS scrollback-and-ed3
+PASS selective-erase-decsca
+PASS sgr-reset-semantics
+PASS sgr-truecolor-forms
+KNOWN-DIFF sos-string (arbitrated: koga follows xterm/spec)
+PASS synchronized-output
+PASS tab-stops-cleared
+PASS tab-stops-default
+PASS utf8-fragmented
+PASS wide-char-basics
+PASS wide-char-exact-fit
+PASS wide-char-last-column
+PASS wide-char-overwrite
+PASS wrap-bottom
+=== corpus summary: PASS=44 FAIL=0 KNOWN-DIFF=3 BLOCKED=0 ===

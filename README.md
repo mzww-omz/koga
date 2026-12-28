@@ -8,7 +8,7 @@ every cell — a fast, lightweight terminal that stays out of the way of
 your shell, your tools, and your workflow.
 
 > **Current status: v0.1.0-alpha (Phase VII dev).** Differentially
-> verified against kitty/xterm: 351 tests, 47-fixture compatibility
+> verified against kitty/xterm: 360 tests, 47-fixture compatibility
 > corpus (44 PASS / 3 arbitrated known-diffs), 24-application driven
 > matrix (22 PASS / 2 PARTIAL), screenshot differentials with
 > cell-level semantic comparison — evidence in

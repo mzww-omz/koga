@@ -1,6 +1,6 @@
 {
-  "ref": "/tmp/shots/text2d/kitty.png",
-  "koga": "/tmp/shots/text2d/koga.png",
+  "ref": "/tmp/koga-merge-screenshots/text2/kitty.png",
+  "koga": "/tmp/koga-merge-screenshots/text2/koga.png",
   "cols": 80,
   "rows": 24,
   "cell_ref": [
@@ -25,6 +25,8 @@
   "semantic_differences": {},
   "total_semantic_cells": 0,
   "rasterization_cells": 20,
+  "known_diffs": [],
+  "arbitration_reason": "",
   "pixels_within_tolerance_pct": 98,
   "details": []
 }

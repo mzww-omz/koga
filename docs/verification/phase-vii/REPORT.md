@@ -6,7 +6,10 @@ terminals, fix root causes, verify against references. Starting HEAD
 `7205833`; this report covers the phase's work on top of the
 earlier Phase VII commits (`768f92a`, `426857e`, `346fc59`) and this
 session's fixes (`6922375`, `2a9e7cb`, `c6160de`, `bd57251`,
-`e40d3cf`).
+`e40d3cf`). Merge commit `da59161` integrates the remote Phase VI and
+compatibility work from `origin/main` (`7205833`); the complete
+verification matrix was re-run on that integrated HEAD (see
+`integration/`).
 
 **Status categories**: PASS — verified against a reference with the
 interaction performed and differences investigated; FAIL — confirmed
@@ -18,7 +21,7 @@ PENDING-HARDWARE — requires a physical Mac.
 
 | Area | Status | Evidence |
 |------|--------|----------|
-| Unit + conformance tests | PASS (351 passed, 0 failed, 27 suites) | `cargo test --release` |
+| Unit + conformance tests | PASS (360 passed, 0 failed, 1 ignored, 27 suites) | `cargo test --release --workspace`; `integration/build-verification.txt` |
 | Compatibility corpus (47 fixtures) | PASS 44, KNOWN-DIFF 3, FAIL 0, BLOCKED 0 | `corpus-runs/summary.txt` |
 | Real-application matrix (24 apps) | PASS 22, PARTIAL 2, FAIL 0, BLOCKED 0 | `app-matrix/` |
 | Screenshot differentials (4 fixtures) | PASS 4 (1 with 4 arbitrated known-diff cells) | `screenshots/` |
@@ -100,6 +103,31 @@ See `DEFECTS.md` for full root-cause analysis. Headlines:
   (software rendering, PTY-drain vs render-completion) documented in
   `performance/README.md`.
 
+### Post-merge integration verification
+
+Merge `da59161` preserved both local Phase VII fixes and remote Phase
+VI/compatibility fixes, including combined scalar/colon SGR dispatch,
+chunk-persistent REP/keyboard negotiation, BCE/wide-cell edits,
+collection-index-aware font loading, concealed-cell rendering, wrapped
+search highlighting, and face-homogeneous shaping. The integrated tree
+passes fmt and strict Clippy, with **360 passed / 0 failed / 1 ignored**
+in the release workspace tests and a successful headless release build.
+
+The full post-merge differential rerun reproduced the earlier final
+results: corpus **44 PASS / 3 KNOWN-DIFF / 0 FAIL / 0 BLOCKED**;
+application matrix **22 PASS / 2 PARTIAL / 0 FAIL / 0 BLOCKED**;
+screenshots **4/4 PASS** with zero un-arbitrated semantic cells. The
+two PARTIALs are live htop/btop metrics. Details and logs are in
+`integration/`.
+
+The first integrated matrix run also exposed a harness defect: the
+background runner exported `COLUMNS=120 LINES=40`, which some apps
+preferred over the requested 80x24 PTY size. `drive.py` now pins and
+records both environment values. After that fix, the complete matrix
+was re-run successfully. Clock-only tmux/ranger status-bar differences
+have an explicit normalized secondary comparison; raw diffs are kept
+and non-clock differences still fail.
+
 ## Open gaps (honest status)
 
 - **G1** OSC 7501 color-scheme query unanswered (both koga and kitty
@@ -126,7 +154,7 @@ verified by re-running the differential that found it.
 ## Deliverables
 
 - Incremental commits: `6922375`, `2a9e7cb`, `c6160de`, `bd57251`,
-  `e40d3cf` (plus earlier phase commits).
+  `e40d3cf`, integration merge `da59161` (plus earlier phase commits).
 - Differential tooling: `scripts/diff/` (replay, corpus, app matrix,
   screenshot diff, query probes, perf).
 - Compatibility corpus: `compat/` (47 fixtures + metadata) and
@@ -143,7 +171,9 @@ verified by re-running the differential that found it.
   `dist/SHA256SUMS`, `dist/TRANSFER-phase-vii.md`. Verified by
   cloning the bundle into a clean directory (full history + evidence
   present, HEAD matches) and running `cargo build --release` +
-  `cargo test --release` there: 351 passed, 0 failed. The source
-  archive was extracted and diffed against the committed tree:
-  identical except the gitignored `Cargo.lock`.
+  `cargo test --release --workspace` there: 360 passed, 0 failed,
+  1 ignored. The source archive was extracted and diffed against the
+  committed tree: identical, including the now-tracked `Cargo.lock`.
+  Final artifact checksums and clean-clone results are recorded in
+  `dist/SHA256SUMS` and `dist/TRANSFER-phase-vii.md`.
 

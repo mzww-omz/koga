@@ -1,0 +1,546 @@
+HEAD: da5916189aae9f7922cae4a81f667e86a116d592
+Command: cargo fmt --all -- --check
+Command: cargo clippy --workspace --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+Command: cargo test --release --workspace
+   Compiling koga-core v0.1.0-alpha.1 (/home/coder/koga/crates/koga-core)
+   Compiling koga-text v0.1.0-alpha.1 (/home/coder/koga/crates/koga-text)
+   Compiling koga-protocol v0.1.0-alpha.1 (/home/coder/koga/crates/koga-protocol)
+   Compiling koga-render v0.1.0-alpha.1 (/home/coder/koga/crates/koga-render)
+   Compiling koga-render-gl v0.1.0-alpha.1 (/home/coder/koga/crates/koga-render-gl)
+   Compiling koga-input v0.1.0-alpha.1 (/home/coder/koga/crates/koga-input)
+   Compiling koga-config v0.1.0-alpha.1 (/home/coder/koga/crates/koga-config)
+   Compiling koga-gui v0.1.0-alpha.1 (/home/coder/koga/crates/koga-gui)
+   Compiling koga-app v0.1.0-alpha.1 (/home/coder/koga/crates/koga-app)
+   Compiling koga-bench v0.1.0-alpha.1 (/home/coder/koga/crates/koga-bench)
+    Finished `release` profile [optimized] target(s) in 51.21s
+     Running unittests src/lib.rs (target/release/build/koga-app/8566fb1c682764cb/out/koga_app-8566fb1c682764cb)
+
+running 19 tests
+test diagnostics::tests::metadata_only_drops_content ... ok
+test diagnostics::tests::redaction_masks_tokens ... ok
+test diagnostics::tests::ring_buffer_is_bounded ... ok
+test headless::real_app_tests::less_runs_with_koga_terminfo ... ok
+test headless::tests::alternating_screen_does_not_corrupt_primary ... ok
+test headless::tests::child_exit_code_is_reported ... ok
+test headless::tests::cursor_positioning_sequences_work ... ok
+test headless::tests::da1_query_gets_an_answer ... ok
+test headless::tests::erase_sequences_work ... ok
+test headless::real_app_tests::vim_runs_with_koga_terminfo ... ok
+test headless::tests::escape_sequences_are_interpreted_not_printed ... ok
+test headless::tests::osc_title_is_captured ... ok
+test headless::tests::invalid_byte_sequences_do_not_crash ... ok
+test headless::tests::scrollback_accumulates ... ok
+test state_dump::tests::dump_contains_cursor_and_screen ... ok
+test state_dump::tests::dump_marks_wide_chars ... ok
+test headless::tests::shell_command_appears_on_screen ... ok
+test headless::tests::wide_chars_render_in_cells ... ok
+test headless::real_app_tests::tmux_runs_with_koga_terminfo ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+
+     Running unittests src/main.rs (target/release/build/koga-app/c81434ee1a775830/out/koga-c81434ee1a775830)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/release/build/koga-bench/ca201db992bbc76c/out/koga_bench-ca201db992bbc76c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/koga-config/5ba774d54ac5f472/out/koga_config-5ba774d54ac5f472)
+
+running 7 tests
+test tests::hex_color_parsing ... ok
+test tests::invalid_values_are_rejected ... ok
+test tests::osc52_default_is_deny ... ok
+test tests::default_config_roundtrips ... ok
+test tests::empty_config_is_valid ... ok
+test tests::partial_config_keeps_defaults ... ok
+test tests::unknown_keys_are_rejected ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/koga-core/a714ced0bd734778/out/koga_core-a714ced0bd734778)
+
+running 133 tests
+test cell::tests::cell_is_copy_and_compact ... ok
+test cell::tests::flag_set_remove ... ok
+test cell::tests::underline_style_roundtrip ... ok
+test cell::tests::underline_style_does_not_clobber_other_flags ... ok
+test charset::tests::dec_special_graphics_maps_line_drawing ... ok
+test charset::tests::gl_mapping_uses_active_slot ... ok
+test color::color_tests::format_query_roundtrip ... ok
+test color::color_tests::overrides_win_over_base ... ok
+test color::color_tests::parse_hash_form ... ok
+test color::tests::color_size_is_small ... ok
+test charset::tests::single_shift_applies_once ... ok
+test color::color_tests::parse_rgb_colon_form ... ok
+test color::tests::named_masks_to_4_bits ... ok
+test cursor::tests::blinking_styles ... ok
+test grid::tests::absolute_line_mapping ... ok
+test grid::tests::reflow_joins_wrapped_lines ... ok
+test grid::tests::history_is_bounded ... ok
+test grid::tests::reflow_keeps_wide_chars_atomic ... ok
+test grid::tests::iter_all_covers_history_and_screen ... ok
+test grid::tests::reflow_splits_long_lines ... ok
+test grid::tests::resize_cols_truncates_and_grows ... ok
+test grid::tests::resize_shrinks_screen_into_history ... ok
+test grid::tests::scroll_up_multiple ... ok
+test grid::tests::resize_grows_screen_from_history_then_blanks ... ok
+test grid::tests::scroll_up_preserves_wrapped_flag ... ok
+test grid::tests::scroll_down_discards_bottom ... ok
+test grid::tests::scroll_up_pushes_to_history ... ok
+test image::tests::add_and_place_image ... ok
+test grid::tests::scroll_up_with_region_preserves_outside ... ok
+test image::tests::alternate_screen_separation ... ok
+test image::tests::delete_by_selector_and_gc ... ok
+test image::tests::evicted_anchor_line_is_skipped ... ok
+test image::tests::placement_scrolls_with_content ... ok
+test image::tests::resource_limits_enforced ... ok
+test mode::tests::dec_modes_roundtrip ... ok
+test mode::tests::mouse_modes_are_exclusive ... ok
+test image::tests::resize_clears_placements ... ok
+test mode::tests::soft_reset_preserves_bracketed_paste ... ok
+test mode::tests::unimplemented_mode_not_reported_as_supported ... ok
+test row::tests::extras_merge_on_same_column ... ok
+test row::tests::row_text_includes_extras ... ok
+test row::tests::wide_char_text_skips_spacer ... ok
+test row::tests::clear_dangling_wide_after_truncate ... ok
+test row::tests::shift_extras_clamps_and_merges ... ok
+test search::tests::case_insensitive ... ok
+test search::tests::empty_needle_returns_nothing ... ok
+test search::tests::finds_plain_text ... ok
+test search::tests::limited_search_caps_results ... ok
+test search::tests::lowercase_expansion_keeps_cell_positions ... ok
+test search::tests::match_end_maps_to_last_char_cell ... ok
+test search::tests::find_next_direction ... ok
+test search::tests::search_includes_scrollback ... ok
+test search::tests::search_spans_wrapped_lines ... ok
+test search::tests::unicode_needle_maps_correctly ... ok
+test selection::tests::backward_selection_normalizes ... ok
+test selection::tests::line_selection_covers_whole_line ... ok
+test selection::tests::selection_spans_scrollback ... ok
+test selection::tests::semantic_selection_expands_to_word ... ok
+test search::tests::wrapped_spaces_preserve_offsets ... ok
+test selection::tests::multiline_selection_inserts_newlines ... ok
+test selection::tests::simple_selection_text ... ok
+test tabs::tests::clear_all_and_set ... ok
+test tabs::tests::default_stops_every_8 ... ok
+test tabs::tests::next_clamps_at_last_column ... ok
+test tabs::tests::resize_keeps_existing_stops ... ok
+test terminal::tests::alt_1047_exit_carries_cursor_and_preserves_content ... ok
+test terminal::tests::alt_1048_saves_and_restores_cursor_only ... ok
+test terminal::tests::alt_1049_restores_cursor_on_exit ... ok
+test terminal::tests::alt_screen_switch_preserves_primary ... ok
+test terminal::tests::cluster_survives_selection_text_extraction ... ok
+test selection::tests::wrapped_lines_join_without_newline ... ok
+test terminal::tests::alt_screen_has_no_scrollback ... ok
+test terminal::tests::combining_char_attaches_to_previous_cell ... ok
+test terminal::tests::cursor_movement_clears_pending_wrap ... ok
+test terminal::tests::da1_advertises_only_implemented_features ... ok
+test terminal::tests::damage_tracks_lines ... ok
+test terminal::tests::decrqm_reports_unknown_modes_as_unrecognized ... ok
+test terminal::tests::cursor_movement_clamps_at_edges ... ok
+test terminal::tests::decom_reset_homes_cursor ... ok
+test terminal::tests::decsc_de_crc_roundtrip ... ok
+test terminal::tests::decstbm_homes_cursor ... ok
+test terminal::tests::editing_wide_and_combining_cells_removes_orphaned_content ... ok
+test terminal::tests::emoji_modifier_after_plain_text_stays_separate ... ok
+test terminal::tests::decstr_does_not_home_cursor ... ok
+test terminal::tests::emoji_modifier_joins_base_cell ... ok
+test terminal::tests::erase_chars_does_not_move_cursor ... ok
+test terminal::tests::erase_display_modes ... ok
+test terminal::tests::dsr_cursor_position_report ... ok
+test terminal::tests::erase_line_modes ... ok
+test terminal::tests::erase_display_3_clears_scrollback ... ok
+test terminal::tests::erase_uses_current_background ... ok
+test terminal::tests::fragmented_cluster_input_matches_whole_string ... ok
+test terminal::tests::hard_reset_clears_everything ... ok
+test terminal::tests::insert_delete_lines ... ok
+test terminal::tests::insert_mode_shifts_right ... ok
+test terminal::tests::hyperlink_storage ... ok
+test terminal::tests::insert_and_delete_chars ... ok
+test terminal::tests::invalid_scroll_region_is_ignored ... ok
+test terminal::tests::keycap_sequence_is_single_wide_cell ... ok
+test terminal::tests::linefeed_outside_region_does_not_scroll ... ok
+test terminal::tests::mode_1048_saves_cursor_only ... ok
+test terminal::tests::no_autowrap_clamps ... ok
+test terminal::tests::line_markers_travel_with_scroll ... ok
+test terminal::tests::linefeed_scrolls_at_bottom_margin ... ok
+test terminal::tests::origin_mode_addressing ... ok
+test terminal::tests::print_advances_cursor ... ok
+test terminal::tests::regional_indicator_pair_is_single_wide_cell ... ok
+test terminal::tests::overwrite_clears_cluster_extras ... ok
+test terminal::tests::pending_wrap_at_last_column ... ok
+test terminal::tests::resize_clamps_cursor ... ok
+test terminal::tests::resize_preserves_content ... ok
+test terminal::tests::scrolling_and_line_edits_fill_with_current_background ... ok
+test terminal::tests::reverse_linefeed_scrolls_down_at_top_margin ... ok
+test terminal::tests::scroll_up_pushes_top_lines_to_history ... ok
+test terminal::tests::sgr_colors_and_attrs ... ok
+test terminal::tests::sgr_indexed_color ... ok
+test terminal::tests::sgr_underline_styles ... ok
+test terminal::tests::sgr_true_color ... ok
+test terminal::tests::tab_moves_to_next_stop ... ok
+test terminal::tests::soft_reset_keeps_screen_content ... ok
+test terminal::tests::vs16_widens_narrow_emoji_base ... ok
+test terminal::tests::vs16_on_plain_ascii_keeps_narrow_cell ... ok
+test terminal::tests::wide_char_at_last_column_wraps ... ok
+test terminal::tests::wide_char_occupies_two_cells ... ok
+test unicode::tests::ascii_width ... ok
+test terminal::tests::zwj_family_is_single_wide_cell ... ok
+test unicode::tests::cjk_width ... ok
+test unicode::tests::combining_marks_are_zero_width ... ok
+test unicode::tests::ambiguous_policy ... ok
+test unicode::tests::control_chars_have_zero_width ... ok
+test unicode::tests::emoji_sequences_are_wide ... ok
+test unicode::tests::segmentation_matches_width ... ok
+test terminal::tests::selective_erase_skips_protected_cells ... ok
+
+test result: ok. 133 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/koga-gui/f9fd9dd5c614cf20/out/koga_gui-f9fd9dd5c614cf20)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/koga-input/86bd402cbbfff5b2/out/koga_input-86bd402cbbfff5b2)
+
+running 22 tests
+test tests::arrows_normal_and_application_mode ... ok
+test tests::alt_prefixes_escape ... ok
+test tests::csi_u_encoding ... ok
+test tests::ctrl_letters_are_c0_codes ... ok
+test tests::default_encoding_clamps_large_coordinates ... ok
+test tests::bracketed_paste_framing ... ok
+test tests::enter_tab_backspace_escape ... ok
+test tests::ime_commit_text_is_never_key_encoded ... ok
+test tests::kitty_functional_keys_keep_legacy_when_unmodified ... ok
+test tests::kitty_keyboard_disambiguate ... ok
+test tests::modified_arrows_use_csi_1_mod ... ok
+test tests::modifier_params_match_xterm ... ok
+test tests::modify_other_keys_encoding ... ok
+test tests::motion_reported_only_in_button_event_modes ... ok
+test tests::mouse_reporting_off_by_default ... ok
+test tests::navigation_keys ... ok
+test tests::plain_char_is_text ... ok
+test tests::sgr_mouse_encoding ... ok
+test tests::urxvt_mouse_encoding ... ok
+test tests::utf8_mouse_encoding ... ok
+test tests::x10_press_only ... ok
+test tests::function_keys_match_vt220 ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/koga-protocol/3e61b6d3ce33efc9/out/koga_protocol-3e61b6d3ce33efc9)
+
+running 51 tests
+test images::tests::parse_kitty_transmit ... ok
+test images::tests::parse_kitty_delete_and_query ... ok
+test images::tests::parse_iterm2_inline ... ok
+test images::tests::base64_roundtrip ... ok
+test images::tests::scanner_dcs_passthrough ... ok
+test images::tests::scanner_extracts_apc ... ok
+test images::tests::scanner_handles_split_apc ... ok
+test images::tests::scanner_passes_plain_text_through ... ok
+test performer::tests::base64_roundtrip ... ok
+test images::tests::scanner_ignores_esc_underscore_inside_osc ... ok
+test performer::tests::decrqss_decscusr_reports_style ... ok
+test performer::tests::decrqss_decstbm_still_works ... ok
+test performer::tests::decrqss_decscusr_default ... ok
+test performer::tests::hex_helpers ... ok
+test performer::tests::decrqss_sgr_default_state ... ok
+test performer::tests::decrqss_sgr_reports_actual_state ... ok
+test performer::tests::xtversion_responds ... ok
+test performer::tests::xtwinops_14_silent_without_pixel_size ... ok
+test registry::tests::implemented_entries_have_test_coverage ... ok
+test performer::tests::xtwinops_14_reports_pixels_when_known ... ok
+test registry::tests::json_is_parseable_shape ... ok
+test registry::tests::markdown_contains_all_entries ... ok
+test registry::tests::not_implemented_entries_have_limitations ... ok
+test registry::tests::registry_ids_are_unique ... ok
+test registry::tests::summary_counts_match ... ok
+test sixel::tests::carriage_return_overwrites ... ok
+test sixel::tests::decodes_simple_sixel ... ok
+test sixel::tests::rejects_empty_and_huge ... ok
+test sixel::tests::fragmented_input_same_result ... ok
+test sixel::tests::repeat_and_bands ... ok
+test sixel::tests::garbage_is_safe ... ok
+test tests::cancelled_sequence_recovers ... ok
+test tests::csi_cursor_and_erase ... ok
+test tests::dec_private_modes ... ok
+test tests::da1_response ... ok
+test tests::dec_special_graphics_via_escape ... ok
+test tests::decaln_fills_e ... ok
+test tests::dsr_cursor_position ... ok
+test tests::osc52_clipboard_read_is_a_request_not_a_response ... ok
+test tests::kitty_keyboard_query_advertises_no_features ... ok
+test tests::osc8_hyperlink ... ok
+test tests::osc52_clipboard_write_event ... ok
+test tests::osc_title ... ok
+test tests::plain_text_prints ... ok
+test tests::rep_repeats_last_char ... ok
+test tests::sgr_colon_subparameters ... ok
+test tests::split_escape_sequence_across_feeds ... ok
+test tests::split_utf8_across_feeds ... ok
+test tests::unknown_sequences_are_ignored ... ok
+test tests::xtgettcap_known_and_unknown ... ok
+test tests::extremely_long_sequence_is_bounded ... ok
+
+test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/conformance.rs (target/release/build/koga-protocol/114a535ddcafa440/out/conformance-114a535ddcafa440)
+
+running 44 tests
+test bce_erase_uses_current_bg ... ok
+test canonical_backspace_echo_erases_input ... ok
+test c1_controls_in_8bit_form ... ok
+test cancelled_sequences_leave_no_trace ... ok
+test dec_alternate_screen_resize_keeps_primary ... ok
+test dec_awm_pending_wrap_edge ... ok
+test da1_does_not_advertise_graphics ... ok
+test dec_origin_mode_with_scroll_region ... ok
+test dec_stbm_invalid_region_ignored ... ok
+test dec_special_graphics_line_drawing ... ok
+test decrqm_unknown_mode_not_recognized ... ok
+test erase_display_preserves_scrollback_except_mode_3 ... ok
+test delete_chars_pulls_left ... ok
+test fragmented_reads_arbitrary_boundaries ... ok
+test extremely_long_csi_param_list_is_ignored ... ok
+test dsr_reports_actual_cursor ... ok
+test insert_lines_within_region_only ... ok
+test fragmented_tui_colors_preserve_attributes_and_bce ... ok
+test insert_mode_boundary ... ok
+test invalid_numeric_params_are_safe ... ok
+test kitty_graphics_apc_no_false_success ... ok
+test kitty_unsupported_medium_refused ... ok
+test missing_params_use_defaults ... ok
+test nested_termination_edge_cases ... ok
+test p0_alt_screen_cursor_restoration ... ok
+test p0_decom_and_decawm_independent_set_reset_query ... ok
+test p0_mode_1048_cursor_only_no_grid_switch ... ok
+test repeat_and_keyboard_negotiation_survive_chunk_boundaries ... ok
+test resize_reflow_preserves_logical_lines ... ok
+test fuzz_structured_sequences_never_panic ... ok
+test saved_cursor_restores_pen_and_origin ... ok
+test sgr_38_2_semicolon_applies_truecolor_fg ... ok
+test sgr_38_5_semicolon_applies_indexed_fg ... ok
+test sgr_48_5_semicolon_applies_indexed_bg ... ok
+test sgr_colon_form_still_works ... ok
+test sgr_extended_color_followed_by_more_params ... ok
+test sgr_mixed_semicolon_and_colon ... ok
+test soft_reset_decstr ... ok
+test tab_stops_clear_and_reset ... ok
+test subparameters_do_not_confuse_plain_sequences ... ok
+test truncated_sequence_then_new_sequence ... ok
+test zero_params_use_defaults ... ok
+test fuzz_random_bytes_never_panic_and_keep_invariants ... ok
+test response_buffer_is_bounded ... ok
+
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/fuzz.rs (target/release/build/koga-protocol/8f7b7dfc786ffcb9/out/fuzz-8f7b7dfc786ffcb9)
+
+running 7 tests
+test fuzz_intensive ... ignored
+test fuzz_fragmentation_independence ... ok
+test fuzz_extreme_sizes ... ok
+test fuzz_resize_preserves_invariants ... ok
+test repro_orphan_wide_spacer ... ok
+test fuzz_random_bytes_preserve_invariants ... ok
+test fuzz_osc_bounded ... ok
+
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/graphics.rs (target/release/build/koga-protocol/5d9f1830aad1af3d/out/graphics-5d9f1830aad1af3d)
+
+running 13 tests
+test images_hidden_on_alternate_screen ... ok
+test images_scroll_with_content ... ok
+test iterm2_corrupted_payload_dropped ... ok
+test iterm2_download_not_implemented ... ok
+test iterm2_inline_png ... ok
+test kitty_apc_fragmented_across_feeds ... ok
+test kitty_chunked_transmission ... ok
+test kitty_delete_all ... ok
+test kitty_raw_rgba_transmit_and_display ... ok
+test kitty_store_only_no_placement ... ok
+test sixel_end_to_end ... ok
+test sixel_malformed_dropped_safely ... ok
+test sixel_fragmented_delivery ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/koga-pty/aee8a0de2f24d5df/out/koga_pty-aee8a0de2f24d5df)
+
+running 7 tests
+test tests::read_all_with_timeout_helper_smoke ... ok
+test tests::failed_spawn_is_an_error_not_a_panic ... ok
+test tests::spawn_shell_and_capture_output ... ok
+test tests::term_and_colorterm_are_set ... ok
+test tests::write_to_child_stdin ... ok
+test tests::drop_kills_running_child ... ok
+test tests::resize_does_not_error ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src/lib.rs (target/release/build/koga-render/2352142d77089000/out/koga_render-2352142d77089000)
+
+running 27 tests
+test tests::concealed_cells_do_not_emit_glyphs ... ok
+test tests::colored_background_emits_rect ... ok
+test tests::dectcem_hides_cursor ... ok
+test tests::cursor_blink_hides_on_second_half ... ok
+test tests::empty_terminal_produces_clear_only ... ok
+test tests::dynamic_color_override_applies ... ok
+test tests::procedural_corner_connects_to_edges ... ok
+test tests::procedural_coverage_set_matches_dispatch ... ok
+test tests::procedural_double_line_has_gap ... ok
+test tests::procedural_full_block_covers_cell ... ok
+test tests::procedural_halves_tile_exactly ... ok
+test tests::procedural_horizontal_line_spans_full_width ... ok
+test tests::procedural_quadrant_mapping_matches_unicode ... ok
+test tests::procedural_shade_light_coverage ... ok
+test tests::inverse_video_swaps_colors ... ok
+test tests::glyph_positions_snap_to_cells ... ok
+test tests::scene_dimensions_include_padding ... ok
+test tests::tab_bar_hidden_when_none ... ok
+test tests::selection_emits_highlight_rects ... ok
+test tests::scrollback_viewport_renders_history_lines ... ok
+test tests::tab_bar_reserves_space_and_draws_tabs ... ok
+test tests::text_produces_glyph_quads ... ok
+test tests::underline_emits_decoration_rects ... ok
+test tests::xterm_256_palette ... ok
+test tests::wrapped_search_highlights_both_rows ... ok
+test tests::ime_composition_draws_preedit ... ok
+test tests::wide_char_emits_single_glyph ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+
+     Running unittests src/lib.rs (target/release/build/koga-render-gl/5f22b210b74ae72f/out/koga_render_gl-5f22b210b74ae72f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/koga-render-metal/da5f1d1ceee73d2c/out/koga_render_metal-da5f1d1ceee73d2c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/koga-text/8d1590f713b3b458/out/koga_text-8d1590f713b3b458)
+
+running 31 tests
+test atlas::tests::page_full_returns_none ... ok
+test atlas::tests::clear_removes_everything ... ok
+test atlas::tests::shelf_packing_allocates_without_overlap ... ok
+test atlas::tests::whitespace_glyphs_are_cached_without_atlas_space ... ok
+test cbdt::tests::system_noto_color_emoji_strike ... ok
+test cbdt::tests::color_atlas_alloc_and_evict ... ok
+test atlas::tests::cache_evicts_lru_page_when_bounded ... ok
+test sbix::tests::parses_synthetic_sbix ... ok
+test sbix::tests::rejects_garbage ... ok
+test cbdt::tests::system_noto_png_decodes_to_rgba ... ok
+test shape::tests::cluster_offsets_are_byte_offsets ... ok
+test shape::tests::shapes_ascii_run ... ok
+test shape::tests::disabling_ligatures_changes_nothing_for_plain_ascii ... ok
+test tests::discovers_system_fonts ... ok
+test cbdt::tests::parse_rejects_garbage_without_panicking ... ok
+test tests::bold_and_italic_variants_load ... ok
+test tests::emoji_clusters::modifier_sequence_shapes_to_single_glyph ... ok
+test tests::emoji_clusters::flag_and_keycap_sequences_resolve ... ok
+test tests::glyph_cache_hit_avoids_rerasterization ... ok
+test tests::emoji_clusters::non_emoji_cluster_returns_none ... ok
+test tests::metrics_are_sane ... ok
+test tests::emoji_clusters::zwj_sequence_shapes_to_single_glyph ... ok
+test tests::monospace_resolves_like_fontconfig ... ok
+test tests::monospace_advances_are_uniform ... ok
+test tests::rasterization_produces_coverage ... ok
+test tests::shaping_produces_positioned_glyphs ... ok
+test tests::size_change_clears_cache ... ok
+test tests::space_is_zero_size_but_cached ... ok
+test tests::specific_unknown_family_returns_none ... ok
+test tests::missing_char_returns_none ... ok
+test tests::cjk_fallback_resolves ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+   Doc-tests koga_app
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_config
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_gui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_input
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_pty
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_render
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_render_gl
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_render_metal
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests koga_text
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Command: cargo build --release -p koga-app --no-default-features
+   Compiling koga-core v0.1.0-alpha.1 (/home/coder/koga/crates/koga-core)
+   Compiling koga-pty v0.1.0-alpha.1 (/home/coder/koga/crates/koga-pty)
+   Compiling koga-config v0.1.0-alpha.1 (/home/coder/koga/crates/koga-config)
+   Compiling koga-protocol v0.1.0-alpha.1 (/home/coder/koga/crates/koga-protocol)
+   Compiling koga-app v0.1.0-alpha.1 (/home/coder/koga/crates/koga-app)
+    Finished `release` profile [optimized] target(s) in 9.56s

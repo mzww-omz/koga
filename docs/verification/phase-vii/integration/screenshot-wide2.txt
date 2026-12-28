@@ -1,0 +1,6 @@
+cell ref=[10.0, 19.0] koga=[10.0, 19.0] tolerance=24
+pixels within tolerance: 99%
+rasterization-only cells: 10
+semantic differences: {} (total cells: 0)
+known-diffs (arbitrated): 4 cells — ZWJ emoji sequence cell width: kitty 0.32.2 and xterm 390 advance 4 cells for U+1F469 U+200D U+1F4BB (splitting the grapheme cluster), koga advances 2 (whole cluster per UAX #29 GB11 + emoji width 2, matching modern terminals). Verified by DSR probe: scripts/diff/step-diff.sh emoji-width (evidence: docs/verification/phase-vii/query-diffs/emoji-width). koga follows the current Unicode spec; the reference versions predate grapheme-cluster emoji sizing.
+PASS (no semantic cell differences)

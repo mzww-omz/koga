@@ -7,7 +7,9 @@
   ],
   "cols": 80,
   "rows": 24,
+  "env_columns": "80",
+  "env_lines": "24",
   "term": "xterm-256color",
-  "bytes": 41016,
+  "bytes": 40722,
   "marks": []
 }

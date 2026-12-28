@@ -1,0 +1,5 @@
+cell ref=[10.0, 19.0] koga=[10.0, 19.0] tolerance=24
+pixels within tolerance: 98%
+rasterization-only cells: 20
+semantic differences: {} (total cells: 0)
+PASS (no semantic cell differences)

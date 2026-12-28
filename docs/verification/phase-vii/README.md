@@ -15,6 +15,7 @@ artifacts here or to version-controlled fixtures in `compat/`.
 | `screenshots/` | Screenshot differentials: reference + koga PNGs, diff images, `img-diff.json` cell-level classification, verdicts; fixture `.bin` files and the `wide2` arbitration sidecar |
 | `query-diffs/emoji-width/` | DSR cursor-position arbitration probe (kitty vs xterm vs koga) for emoji/ZWJ/CJK/combining widths |
 | `performance/` | Performance report + raw measurements |
+| `integration/` | Post-merge `da59161` verification, harness root-cause analysis, and final logs |
 | `macos/` | macOS runner output location (run `scripts/macos/verify-macos.sh` on a Mac; all macOS claims are PENDING-HARDWARE until then) |
 
 ## Reproduction

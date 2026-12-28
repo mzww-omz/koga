@@ -138,5 +138,12 @@ verified by re-running the differential that found it.
 - Performance report: `performance/README.md` + `raw.txt`.
 - Diagnostic mode: `koga --diag-log <path>`, `--diag-metadata-only`,
   SIGUSR1 snapshot (commit `346fc59`).
-- Source archive, git bundle, SHA-256 checksums: see repository root
-  `dist/` (generated at phase end; bundle verified by clean clone).
+- Source archive, full-history git bundle, SHA-256 checksums:
+  `dist/koga-phase-vii-source.tar.gz`, `dist/koga-phase-vii.bundle`,
+  `dist/SHA256SUMS`, `dist/TRANSFER-phase-vii.md`. Verified by
+  cloning the bundle into a clean directory (full history + evidence
+  present, HEAD matches) and running `cargo build --release` +
+  `cargo test --release` there: 351 passed, 0 failed. The source
+  archive was extracted and diffed against the committed tree:
+  identical except the gitignored `Cargo.lock`.
+

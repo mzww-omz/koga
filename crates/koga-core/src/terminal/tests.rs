@@ -532,7 +532,7 @@ fn da1_advertises_only_implemented_features() {
     let resp = String::from_utf8(t.take_response()).unwrap();
     // Must not advertise SIXEL (4) since graphics are not implemented.
     assert!(!resp.contains(";4;"), "no SIXEL claim: {resp}");
-    assert!(resp.starts_with("\x1b[?63;"));
+    assert!(resp.starts_with("\x1b[?62;"));
 }
 
 #[test]

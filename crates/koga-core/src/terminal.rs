@@ -93,6 +93,8 @@ pub struct Terminal {
     current_link: Option<u32>,
     /// Current working directory reported via OSC 7.
     pub cwd: Option<String>,
+    /// Active colors incl. dynamic OSC overrides.
+    pub colors: crate::color::Colors,
     /// Damage since last `take_damage`.
     damage: Damage,
     /// Bytes the terminal wants to send back to the child (query responses).
@@ -127,6 +129,7 @@ impl Terminal {
             hyperlinks: Vec::new(),
             current_link: None,
             cwd: None,
+            colors: crate::color::Colors::default(),
             damage: Damage::new(rows),
             response: Vec::new(),
             max_response: 64 * 1024,
@@ -1208,6 +1211,7 @@ impl Terminal {
         self.title.clear();
         self.icon_name.clear();
         self.current_link = None;
+        self.colors.reset_overrides();
         self.damage_all();
         self.damage.cursor = true;
     }
@@ -1285,9 +1289,10 @@ impl Terminal {
 
     /// DA1: primary device attributes.
     pub fn send_da1(&mut self) {
-        // VT220 with: 4 = SIXEL (not yet), 6 = selective erase, 22 = ANSI color.
-        // Only advertise what is implemented: 6 (selective erase) and 22.
-        self.queue_response(b"\x1b[?63;6;22c");
+        // VT220-class device. Feature codes advertised: 6 = selective
+        // erase, 22 = ANSI color. SIXEL (4) and other unimplemented
+        // features are deliberately NOT advertised.
+        self.queue_response(b"\x1b[?62;6;22c");
     }
 
     /// DA2: secondary device attributes.
@@ -1308,6 +1313,37 @@ impl Terminal {
                 self.queue_response(resp.as_bytes());
             }
             _ => {}
+        }
+    }
+
+    // -- dynamic colors (OSC 4/10/11/12) -------------------------------------
+
+    /// OSC 4: set palette color `idx` (None resets to configured color).
+    pub fn set_palette_color(&mut self, idx: usize, color: Option<crate::color::Rgb>) {
+        self.colors.set_palette(idx, color);
+        self.damage_all();
+    }
+
+    /// OSC 10/11/12: set foreground/background/cursor color override.
+    pub fn set_special_color(&mut self, which: u8, color: Option<crate::color::Rgb>) {
+        match which {
+            10 => self.colors.set_foreground(color),
+            11 => self.colors.set_background(color),
+            12 => self.colors.set_cursor(color),
+            _ => return,
+        }
+        self.damage_all();
+    }
+
+    /// Query response payload for OSC 4/10/11/12 (`?` queries).
+    pub fn color_query_response(&self, which: u8, idx: Option<usize>) -> Option<String> {
+        use crate::color::format_color_query;
+        match which {
+            4 => idx.map(|i| format_color_query(self.colors.palette_color(i))),
+            10 => Some(format_color_query(self.colors.foreground())),
+            11 => Some(format_color_query(self.colors.background())),
+            12 => Some(format_color_query(self.colors.cursor())),
+            _ => None,
         }
     }
 

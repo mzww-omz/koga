@@ -21,6 +21,15 @@ in the protocol registry (`docs/PROTOCOLS.md`) and platform matrix
   support (macOS) and is not wired end-to-end.
 - **Search UI**: the core search engine exists (headless); no
   interactive find bar in the GUI yet.
+- **Color emoji, partial**: CBDT/CBLC PNG strikes are decoded and
+  rendered in color (verified on Linux with Noto Color Emoji; the same
+  code path covers Segoe UI Emoji on Windows). **Not supported**: sbix
+  (Apple Color Emoji on macOS — emoji there fall back to monochrome
+  outline fonts or tofu) and COLR/CPAL vector color fonts. ZWJ
+  sequences and skin-tone modifiers are not shaped as single glyphs:
+  the base emoji renders in color and each modifier/ZWJ component
+  occupies its own cell (often as tofu). Single-codepoint emoji and
+  emoji+VS16 work.
 - **macOS screenshot flag**: `--screenshot` works on the GL backend
   only; Metal readback is not implemented (use Cmd+Shift+4).
 

@@ -159,6 +159,10 @@ pub struct MetalRenderer {
     atlas_textures: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
     /// Write counter of each uploaded page (re-upload on change).
     atlas_uploaded_writes: Vec<u64>,
+    /// Uploaded COLOR atlas textures (RGBA8), indexed by page.
+    color_atlas_textures: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
+    /// Write counter of each uploaded color page.
+    color_atlas_uploaded_writes: Vec<u64>,
     /// Uploaded image textures keyed by SceneImage id.
     image_textures: std::collections::HashMap<u64, Retained<ProtocolObject<dyn MTLTexture>>>,
     /// Committed command buffers not yet known to have completed.
@@ -240,6 +244,8 @@ impl MetalRenderer {
             glyph_capacity_vertices: INITIAL_CAPACITY_VERTICES,
             atlas_textures: Vec::new(),
             atlas_uploaded_writes: Vec::new(),
+            color_atlas_textures: Vec::new(),
+            color_atlas_uploaded_writes: Vec::new(),
             image_textures: std::collections::HashMap::new(),
             in_flight: Vec::new(),
             width: 1,
@@ -378,6 +384,8 @@ impl MetalRenderer {
         let mut rect_verts: Vec<f32> = Vec::new();
         let mut glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
             std::collections::BTreeMap::new();
+        let mut color_glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
+            std::collections::BTreeMap::new();
         for item in &scene.items {
             match item {
                 RenderItem::Rect { x, y, w, h, color } => {
@@ -398,12 +406,42 @@ impl MetalRenderer {
                     let verts = glyphs_by_page.entry(*page).or_default();
                     push_glyph_verts(verts, *x, *y, *w, *h, *u0, *v0, *u1, *v1, *color);
                 }
+                RenderItem::ColorGlyph {
+                    page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x,
+                    y,
+                    w,
+                    h,
+                } => {
+                    // White vertex color: the RGBA texture carries the
+                    // color (image shader multiplies by vertex alpha=1).
+                    let verts = color_glyphs_by_page.entry(*page).or_default();
+                    push_glyph_verts(
+                        verts,
+                        *x,
+                        *y,
+                        *w,
+                        *h,
+                        *u0,
+                        *v0,
+                        *u1,
+                        *v1,
+                        koga_render::Rgba::new(1.0, 1.0, 1.0, 1.0),
+                    );
+                }
             }
         }
 
         // Upload changed atlas pages before drawing.
         for page in glyphs_by_page.keys() {
             self.ensure_atlas_texture(*page, fs);
+        }
+        for page in color_glyphs_by_page.keys() {
+            self.ensure_color_atlas_texture(*page, fs);
         }
 
         let Some(command_buffer) = self.queue.commandBuffer() else {
@@ -488,6 +526,36 @@ impl MetalRenderer {
             };
             self.write_glyph_buffer(verts);
             encoder.setRenderPipelineState(&self.glyph_pipeline);
+            unsafe {
+                encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
+                encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
+                encoder.drawPrimitives_vertexStart_vertexCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    verts.len() / GLYPH_VERTEX_FLOATS,
+                );
+            }
+            draw_calls += 1;
+            glyph_vertices += verts.len() / GLYPH_VERTEX_FLOATS;
+        }
+
+        // -- color glyphs (emoji): one draw call per color page --------
+        // Reuses the image pipeline (RGBA texture x vertex alpha); uv is
+        // in color-atlas pixels.
+        for (page, verts) in &color_glyphs_by_page {
+            if verts.is_empty() {
+                continue;
+            }
+            let Some(tex) = self
+                .color_atlas_textures
+                .get(*page as usize)
+                .and_then(|t| t.as_ref())
+                .cloned()
+            else {
+                continue;
+            };
+            self.write_glyph_buffer(verts);
+            encoder.setRenderPipelineState(&self.image_pipeline);
             unsafe {
                 encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
                 encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
@@ -692,6 +760,66 @@ impl MetalRenderer {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
+    }
+
+    /// Upload a COLOR atlas page (RGBA8) if it changed. Row bytes are
+    /// COLOR_PAGE_SIZE*4 = 4096, a multiple of 64 (Apple-silicon
+    /// replaceRegion alignment requirement).
+    fn ensure_color_atlas_texture(&mut self, page: u32, fs: &FontSystem) -> bool {
+        let Some(atlas_page) = fs.color_atlas_page(page) else {
+            return false;
+        };
+        let idx = page as usize;
+        if self.color_atlas_textures.len() <= idx {
+            self.color_atlas_textures.resize(idx + 1, None);
+            self.color_atlas_uploaded_writes.resize(idx + 1, u64::MAX);
+        }
+        let needs_upload = self.color_atlas_textures[idx].is_none()
+            || self.color_atlas_uploaded_writes[idx] != atlas_page.write_counter;
+        if !needs_upload {
+            return true;
+        }
+        let tex = match &self.color_atlas_textures[idx] {
+            Some(t) => t.clone(),
+            None => {
+                let desc = unsafe {
+                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                        MTLPixelFormat::RGBA8Unorm,
+                        koga_text::cbdt::COLOR_PAGE_SIZE,
+                        koga_text::cbdt::COLOR_PAGE_SIZE,
+                        false,
+                    )
+                };
+                desc.setStorageMode(MTLStorageMode::Shared);
+                desc.setUsage(MTLTextureUsage::ShaderRead);
+                match self.device.newTextureWithDescriptor(&desc) {
+                    Some(t) => t,
+                    None => return false,
+                }
+            }
+        };
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: koga_text::cbdt::COLOR_PAGE_SIZE,
+                height: koga_text::cbdt::COLOR_PAGE_SIZE,
+                depth: 1,
+            },
+        };
+        // SAFETY: `atlas_page.data` is a COLOR_PAGE_SIZE^2*4 RGBA bitmap
+        // that outlives this call; the region matches its dimensions.
+        unsafe {
+            tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                region,
+                0,
+                NonNull::new(atlas_page.data.as_ptr() as *mut c_void)
+                    .expect("color atlas data is non-empty"),
+                koga_text::cbdt::COLOR_PAGE_SIZE * 4,
+            );
+        }
+        self.color_atlas_textures[idx] = Some(tex);
+        self.color_atlas_uploaded_writes[idx] = atlas_page.write_counter;
+        true
     }
 
     /// Upload an atlas page if its generation changed. Returns false if

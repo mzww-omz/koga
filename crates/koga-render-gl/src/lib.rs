@@ -110,6 +110,10 @@ pub struct GlRenderer {
     atlas_textures: Vec<Option<glow::Texture>>,
     /// Write counter of each uploaded page (re-upload on change).
     atlas_uploaded_writes: Vec<u64>,
+    /// Uploaded COLOR atlas textures (RGBA), indexed by page.
+    color_atlas_textures: Vec<Option<glow::Texture>>,
+    /// Write counter of each uploaded color page.
+    color_atlas_uploaded_writes: Vec<u64>,
     /// Uploaded image textures keyed by SceneImage id.
     image_textures: std::collections::HashMap<u64, glow::Texture>,
     width: u32,
@@ -229,6 +233,8 @@ impl GlRenderer {
             image_tex_uniform,
             atlas_textures: Vec::new(),
             atlas_uploaded_writes: Vec::new(),
+            color_atlas_textures: Vec::new(),
+            color_atlas_uploaded_writes: Vec::new(),
             image_textures: std::collections::HashMap::new(),
             width: 1,
             height: 1,
@@ -259,6 +265,8 @@ impl GlRenderer {
         let mut rect_verts: Vec<f32> = Vec::new();
         let mut glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
             std::collections::BTreeMap::new();
+        let mut color_glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
+            std::collections::BTreeMap::new();
         for item in &scene.items {
             match item {
                 RenderItem::Rect { x, y, w, h, color } => {
@@ -279,12 +287,43 @@ impl GlRenderer {
                     let verts = glyphs_by_page.entry(*page).or_default();
                     push_glyph(verts, *x, *y, *w, *h, *u0, *v0, *u1, *v1, *color);
                 }
+                RenderItem::ColorGlyph {
+                    page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x,
+                    y,
+                    w,
+                    h,
+                } => {
+                    // White vertex color: the RGBA texture carries the
+                    // color; the image shader multiplies by vertex alpha
+                    // (1.0), so the texel passes through unchanged.
+                    let verts = color_glyphs_by_page.entry(*page).or_default();
+                    push_glyph(
+                        verts,
+                        *x,
+                        *y,
+                        *w,
+                        *h,
+                        *u0,
+                        *v0,
+                        *u1,
+                        *v1,
+                        koga_render::Rgba::new(1.0, 1.0, 1.0, 1.0),
+                    );
+                }
             }
         }
 
         // Upload changed atlas pages before drawing.
         for page in glyphs_by_page.keys() {
             self.ensure_atlas_texture(*page, fs);
+        }
+        for page in color_glyphs_by_page.keys() {
+            self.ensure_color_atlas_texture(*page, fs);
         }
 
         let mut draw_calls = 0usize;
@@ -351,6 +390,43 @@ impl GlRenderer {
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
                 gl.uniform_1_i32(Some(&self.glyph_atlas_uniform), 0);
+                gl.bind_vertex_array(Some(self.glyph_vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.glyph_vbo));
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    slice_as_bytes(verts),
+                    glow::STREAM_DRAW,
+                );
+                gl.draw_arrays(glow::TRIANGLES, 0, (verts.len() / 8) as i32);
+                draw_calls += 1;
+                glyph_vertices += verts.len() / 8;
+            }
+
+            // -- color glyphs (emoji): one draw call per color page ------
+            // Reuses the image program (RGBA texture × vertex alpha);
+            // uv is in color-atlas pixels, so u_atlas_size is the color
+            // page size.
+            for (page, verts) in &color_glyphs_by_page {
+                if verts.is_empty() {
+                    continue;
+                }
+                let Some(Some(tex)) = self.color_atlas_textures.get(*page as usize) else {
+                    continue;
+                };
+                gl.use_program(Some(self.image_program));
+                gl.uniform_2_f32(
+                    Some(&self.image_screen_uniform),
+                    self.width as f32,
+                    self.height as f32,
+                );
+                gl.uniform_2_f32(
+                    Some(&self.image_size_uniform),
+                    koga_text::cbdt::COLOR_PAGE_SIZE as f32,
+                    koga_text::cbdt::COLOR_PAGE_SIZE as f32,
+                );
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
+                gl.uniform_1_i32(Some(&self.image_tex_uniform), 0);
                 gl.bind_vertex_array(Some(self.glyph_vao));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.glyph_vbo));
                 gl.buffer_data_u8_slice(
@@ -487,6 +563,68 @@ impl GlRenderer {
                 Some(&img.rgba),
             );
             self.image_textures.insert(img.id, tex);
+        }
+        true
+    }
+
+    /// Upload a COLOR atlas page (RGBA) if it changed. Mirrors
+    /// ensure_atlas_texture; row bytes are PAGE_SIZE*4 (aligned).
+    fn ensure_color_atlas_texture(&mut self, page: u32, fs: &FontSystem) -> bool {
+        let Some(atlas_page) = fs.color_atlas_page(page) else {
+            return false;
+        };
+        let idx = page as usize;
+        if self.color_atlas_textures.len() <= idx {
+            self.color_atlas_textures.resize(idx + 1, None);
+            self.color_atlas_uploaded_writes.resize(idx + 1, u64::MAX);
+        }
+        let needs_upload = self.color_atlas_textures[idx].is_none()
+            || self.color_atlas_uploaded_writes[idx] != atlas_page.write_counter;
+        if needs_upload {
+            unsafe {
+                let gl = &self.gl;
+                let tex = match self.color_atlas_textures[idx] {
+                    Some(t) => t,
+                    None => gl
+                        .create_texture()
+                        .map_err(|e| GlError(e.to_string()))
+                        .expect("create texture"),
+                };
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_WRAP_S,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_WRAP_T,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA as i32,
+                    koga_text::cbdt::COLOR_PAGE_SIZE as i32,
+                    koga_text::cbdt::COLOR_PAGE_SIZE as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    Some(&atlas_page.data),
+                );
+                self.color_atlas_textures[idx] = Some(tex);
+                self.color_atlas_uploaded_writes[idx] = atlas_page.write_counter;
+            }
         }
         true
     }

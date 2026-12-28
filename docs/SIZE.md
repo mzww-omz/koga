@@ -9,7 +9,7 @@ bundle not built here — no macOS host).
 | Build | Size | vs goal |
 |---|---|---|
 | Headless release (`--no-default-features`) | 1,166,008 B (1.11 MiB) | within 1–3 MB stretch goal |
-| **GUI release (default features)** | **3,953,440 B (3.77 MiB)** | **below the 4,000,000 B stretch goal** |
+| **GUI release (default features)** | **4,002,384 B (3.82 MiB)** | below 5 MB primary; 2.4 KB over the 4,000,000 B stretch line (color emoji support added +49 KB) |
 | GUI debug | ~142 MiB | debug info dominates; not distributed |
 
 Dependency count (unique crates in `cargo tree -p koga-app --edges normal`):
@@ -51,7 +51,10 @@ change does not claim or remove Wayland support.
 | thin LTO, opt-level="z" | 3,774,200 B | 27.9 MB/s | **rejected**: −45% parser throughput, search 140→224 ms |
 | fat LTO, opt-level="z" | 3,103,592 B | ~28 MB/s (est.) | **rejected**: same throughput cost |
 
-Decision: `lto = "fat"` with default `opt-level = 3`. Fat LTO costs
+Decision: `lto = "fat"` with default `opt-level = 3`. (Later: color
+emoji support — CBDT/CBLC parser + PNG decode in koga-text behind the
+`color-emoji` feature, enabled by the GUI only — added +49 KB to the
+GUI binary; the headless binary is unchanged at 1,166,008 B.) Fat LTO costs
 longer link times (build-only). `opt-level="z"` was rejected because a
 terminal emulator's parser/grid hot paths must not pay a 45–80%
 throughput penalty for ~800 KB; the size goals are already met without

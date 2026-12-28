@@ -10,3 +10,11 @@ fontdb.workspace = true
 fontdue.workspace = true
 rustybuzz.workspace = true
 ttf-parser.workspace = true
+# PNG decoding for CBDT/CBLC color emoji strikes. Optional: only the
+# GUI build enables the `color-emoji` feature, so the headless binary
+# does not pay for a PNG decoder.
+image = { workspace = true, optional = true }
+
+[features]
+color-emoji = ["dep:image"]
+

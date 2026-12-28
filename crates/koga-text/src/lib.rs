@@ -13,8 +13,10 @@
 //! No GPU types leak into this crate; the atlas is plain CPU memory that
 //! backends upload as textures. All logic is headless-testable.
 //!
-//! Known limitation: color emoji fonts (CBDT/sbix) are not rasterized by
-//! fontdue; emoji render via monochrome outline fonts when available.
+//! Color emoji: CBDT/CBLC PNG strikes (Noto Color Emoji, Segoe UI
+//! Emoji) are decoded behind the `color-emoji` cargo feature (GUI
+//! builds only). sbix (Apple Color Emoji) and COLR/CPAL are not yet
+//! supported; emoji then fall back to monochrome outline fonts.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use std::sync::Arc;
 use fontdb::{Database, Family, Query, Style, Weight};
 
 pub mod atlas;
+pub mod cbdt;
 pub mod shape;
 
 pub use atlas::{AtlasPage, CachedGlyph, GlyphCache};
@@ -85,6 +88,40 @@ pub struct FontSystem {
     letter_spacing: f32,
     metrics: Metrics,
     ligatures: bool,
+    // -- Color emoji (CBDT/CBLC) -----------------------------------------
+    /// Color-bitmap faces discovered on demand (fontdue cannot load
+    /// CBDT-only fonts: they have no outline tables).
+    color_faces: Vec<ColorFace>,
+    /// char → color face index (None = no color font covers it).
+    color_char_face: HashMap<char, Option<usize>>,
+    /// (face, glyph, box_w, box_h) → placement cache.
+    color_cache: HashMap<(usize, u32, u32, u32), ColorGlyphEntry>,
+    color_atlas: cbdt::ColorAtlas,
+}
+
+/// A color-bitmap font face (CBDT/CBLC). Loaded lazily on first emoji.
+/// `family`/`strike` are only read with the `color-emoji` feature.
+#[allow(dead_code)]
+struct ColorFace {
+    family: String,
+    data: Arc<[u8]>,
+    face_index: u32,
+    strike: cbdt::CblcStrike,
+}
+
+/// A color glyph ready to draw: atlas placement plus where to put it
+/// relative to the cell box's top-left corner.
+#[derive(Clone, Copy)]
+pub struct ColorGlyphEntry {
+    pub placement: cbdt::ColorGlyphPlacement,
+    /// Pixel offset from the cell box top-left to the bitmap top-left.
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Drawn size in pixels (already scaled to the cell box).
+    pub w: f32,
+    pub h: f32,
+    /// Atlas epoch when cached; entries from older epochs are stale.
+    epoch: u64,
 }
 
 impl FontSystem {
@@ -115,6 +152,10 @@ impl FontSystem {
                 px_size,
             },
             ligatures: false,
+            color_faces: Vec::new(),
+            color_char_face: HashMap::new(),
+            color_cache: HashMap::new(),
+            color_atlas: cbdt::ColorAtlas::default(),
         };
         fs.ensure_family_loaded(primary_family, false, false);
         fs.recompute_metrics();
@@ -425,6 +466,203 @@ impl FontSystem {
     pub fn cached_glyph_count(&self) -> usize {
         self.cache.len()
     }
+
+    // -- Color emoji (CBDT/CBLC) ------------------------------------------
+
+    /// Access a color atlas page's CPU bitmap (backend texture upload).
+    pub fn color_atlas_page(&self, page: u32) -> Option<&cbdt::ColorAtlasPage> {
+        self.color_atlas.page(page)
+    }
+
+    /// Number of color atlas pages allocated (diagnostics).
+    pub fn color_atlas_page_count(&self) -> usize {
+        self.color_atlas.page_count()
+    }
+
+    /// Resolve a color (emoji) glyph for char `c` into a target pixel
+    /// box of `box_w`×`box_h` (typically 2 cells × 1 cell for wide
+    /// emoji). Returns None when no color bitmap font covers `c`, when
+    /// `c` is not emoji-presentation, or when the `color-emoji` feature
+    /// is disabled. `force` (VS16 in the cluster) overrides the
+    /// emoji-presentation range check.
+    pub fn color_glyph(
+        &mut self,
+        c: char,
+        box_w: f32,
+        box_h: f32,
+        force: bool,
+    ) -> Option<ColorGlyphEntry> {
+        if !force && !is_emoji_presentation(c) {
+            return None;
+        }
+        if box_w <= 0.0 || box_h <= 0.0 {
+            return None;
+        }
+        let face_idx = self.color_face_for(c)?;
+        let glyph_id = {
+            let face = &self.color_faces[face_idx];
+            ttf_parser::Face::parse(face.data.as_ref(), face.face_index)
+                .ok()?
+                .glyph_index(c)?
+                .0 as u32
+        };
+        let key = (face_idx, glyph_id, box_w as u32, box_h as u32);
+        let epoch = self.color_atlas.epoch();
+        if let Some(e) = self.color_cache.get(&key) {
+            if e.epoch == epoch {
+                return Some(*e);
+            }
+        }
+        let entry = self.rasterize_color_glyph(face_idx, glyph_id, box_w, box_h)?;
+        // Bound the cache; on overflow reset cache + atlas together so
+        // no stale placements survive.
+        if self.color_cache.len() >= cbdt::MAX_COLOR_GLYPH_CACHE {
+            self.color_cache.clear();
+            self.color_atlas.reset();
+        }
+        self.color_cache.insert(key, entry);
+        Some(entry)
+    }
+
+    /// Find (or discover and load) a color bitmap face covering `c`.
+    fn color_face_for(&mut self, c: char) -> Option<usize> {
+        if let Some(cached) = self.color_char_face.get(&c) {
+            return *cached;
+        }
+        // Already-loaded color faces first.
+        for (i, face) in self.color_faces.iter().enumerate() {
+            if ttf_parser::Face::parse(face.data.as_ref(), face.face_index)
+                .ok()
+                .and_then(|f| f.glyph_index(c))
+                .is_some()
+            {
+                self.color_char_face.insert(c, Some(i));
+                return Some(i);
+            }
+        }
+        // Discover: prefer well-known emoji families, then any fontdb
+        // face with a CBLC table covering the char.
+        let found = self.discover_color_face(c);
+        self.color_char_face.insert(c, found);
+        found
+    }
+
+    fn discover_color_face(&mut self, c: char) -> Option<usize> {
+        const EMOJI_FAMILIES: &[&str] = &[
+            "Noto Color Emoji",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Noto Emoji",
+            "Twemoji Mozilla",
+            "EmojiOne Color",
+        ];
+        // Candidate fontdb IDs: known emoji families first, then every
+        // other face (a full scan, cached per char so it happens at most
+        // once per uncovered char).
+        let mut candidates: Vec<fontdb::ID> = Vec::new();
+        for fam in EMOJI_FAMILIES {
+            let q = Query {
+                families: &[Family::Name(fam)],
+                ..Query::default()
+            };
+            if let Some(id) = self.db.query(&q) {
+                candidates.push(id);
+            }
+        }
+        candidates.extend(self.db.faces().map(|f| f.id));
+        for fid in candidates {
+            let loaded = self.db.with_face_data(fid, |data, index| {
+                let face = ttf_parser::Face::parse(data, index).ok()?;
+                face.glyph_index(c)?;
+                let strike = cbdt::CblcStrike::parse(data)?;
+                let fam = self
+                    .db
+                    .face(fid)
+                    .and_then(|f| f.families.first().map(|n| n.0.clone()))
+                    .unwrap_or_default();
+                Some((data.to_vec(), index, fam, strike))
+            });
+            if let Some(Some((data, index, fam, strike))) = loaded {
+                let idx = self.color_faces.len();
+                self.color_faces.push(ColorFace {
+                    family: fam,
+                    data: Arc::from(data.into_boxed_slice()),
+                    face_index: index,
+                    strike,
+                });
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    /// Decode, scale, and atlas-pack one color glyph.
+    fn rasterize_color_glyph(
+        &mut self,
+        face_idx: usize,
+        glyph_id: u32,
+        box_w: f32,
+        box_h: f32,
+    ) -> Option<ColorGlyphEntry> {
+        #[cfg(not(feature = "color-emoji"))]
+        {
+            let _ = (face_idx, glyph_id, box_w, box_h);
+            None
+        }
+        #[cfg(feature = "color-emoji")]
+        {
+            let (png, img_w, img_h) = {
+                let face = &self.color_faces[face_idx];
+                let img = face.strike.glyph_png(face.data.as_ref(), glyph_id)?;
+                (img.png.to_vec(), img.width, img.height)
+            };
+            if img_w == 0 || img_h == 0 {
+                return None;
+            }
+            let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                .ok()?
+                .to_rgba8();
+            // Scale to fit the box, preserving aspect ratio.
+            let scale = (box_w / img_w as f32).min(box_h / img_h as f32);
+            if !scale.is_finite() || scale <= 0.0 {
+                return None;
+            }
+            let w = ((img_w as f32 * scale).round() as u32).max(1);
+            let h = ((img_h as f32 * scale).round() as u32).max(1);
+            let scaled =
+                image::imageops::resize(&decoded, w, h, image::imageops::FilterType::Triangle);
+            let rgba = scaled.into_raw();
+            let placement = self.color_atlas.alloc(w as usize, h as usize, &rgba)?;
+            Some(ColorGlyphEntry {
+                placement,
+                // Center the bitmap in the cell box.
+                offset_x: (box_w - w as f32) / 2.0,
+                offset_y: (box_h - h as f32) / 2.0,
+                w: w as f32,
+                h: h as f32,
+                epoch: self.color_atlas.epoch(),
+            })
+        }
+    }
+}
+
+/// Conservative emoji-presentation range check: chars that should use a
+/// color emoji font when one covers them, even without VS16. Digits,
+/// '#', '*' are deliberately excluded (keycap bases must stay text).
+pub fn is_emoji_presentation(c: char) -> bool {
+    let u = c as u32;
+    matches!(
+        u,
+        0x1F000..=0x1FAFF       // emoji & pictographs, transport, flags
+        | 0x2600..=0x27BF       // misc symbols + dingbats
+        | 0x2B00..=0x2BFF       // arrows/stars block (emoji subset)
+        | 0x2300..=0x23FF       // technical (⌚⌛⏰…)
+        | 0x00A9 | 0x00AE       // © ®
+        | 0x203C | 0x2049       // ‼ ⁉
+        | 0x2122 | 0x2139       // ™ ℹ
+        | 0x3030 | 0x303D       // 〰 〽
+        | 0x3297 | 0x3299       // ㊗ ㊙
+    )
 }
 
 #[cfg(test)]

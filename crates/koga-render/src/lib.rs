@@ -85,6 +85,21 @@ pub enum RenderItem {
         h: f32,
         color: Rgba,
     },
+    /// Textured quad from a COLOR glyph atlas page (RGBA texels; no
+    /// tinting — the texture carries the color, e.g. color emoji).
+    /// Drawn after monochrome glyphs.
+    ColorGlyph {
+        page: u32,
+        /// UV rect in atlas pixels (u0, v0, u1, v1).
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
 }
 
 /// A decoded RGBA image shared into the scene. Cloning is cheap (Arc);
@@ -726,7 +741,7 @@ fn build_row_glyphs(
     _row_idx: usize,
     y: f32,
     cw: f32,
-    _ch: f32,
+    ch: f32,
     pad_x: f32,
     sel: Option<(koga_core::grid::Point, koga_core::grid::Point)>,
 ) {
@@ -745,6 +760,28 @@ fn build_row_glyphs(
             col += 1;
             continue;
         }
+        // Color emoji fast path: a color-bitmap glyph is drawn directly
+        // from the color atlas and breaks the monochrome run.
+        {
+            let has_vs16 = row.cluster_at(col).contains(&'\u{FE0F}');
+            let box_w = if cell.is_wide_char() { cw * 2.0 } else { cw };
+            if let Some(cg) = fs.color_glyph(cell.c, box_w, ch, has_vs16) {
+                let p = cg.placement;
+                scene.items.push(RenderItem::ColorGlyph {
+                    page: p.page,
+                    u0: (p.x + 1) as f32,
+                    v0: (p.y + 1) as f32,
+                    u1: (p.x + 1 + p.w) as f32,
+                    v1: (p.y + 1 + p.h) as f32,
+                    x: pad_x + col as f32 * cw + cg.offset_x,
+                    y: y + cg.offset_y,
+                    w: cg.w,
+                    h: cg.h,
+                });
+                col += if cell.is_wide_char() { 2 } else { 1 };
+                continue;
+            }
+        }
         // Determine style key for run grouping.
         let bold = cell.flags.contains(Flags::BOLD);
         let italic = cell.flags.contains(Flags::ITALIC);
@@ -759,6 +796,13 @@ fn build_row_glyphs(
             if c.is_wide_spacer() {
                 run_end += 1;
                 continue;
+            }
+            // Emoji-presentation cells are drawn via the color path by
+            // the outer loop; end the mono run here.
+            if koga_text::is_emoji_presentation(c.c)
+                || row.cluster_at(run_end).contains(&'\u{FE0F}')
+            {
+                break;
             }
             let same = c.flags.contains(Flags::BOLD) == bold
                 && c.flags.contains(Flags::ITALIC) == italic

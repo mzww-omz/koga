@@ -70,9 +70,35 @@ pub enum RenderItem {
         h: f32,
         color: Rgba,
     },
+    /// Solid rectangle drawn AFTER all glyphs and images (top z-order).
+    /// For overlay UI (e.g. the search bar) whose background must cover
+    /// terminal text; backends batch these separately from `Rect`.
+    OverlayRect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Rgba,
+    },
     /// Textured quad from a glyph atlas page (coverage in the alpha
     /// channel; `color` tints it).
     Glyph {
+        page: u32,
+        /// UV rect in atlas pixels (u0, v0, u1, v1).
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Rgba,
+    },
+    /// Textured quad from a glyph atlas page, drawn AFTER `OverlayRect`
+    /// (top z-order). For overlay UI text (e.g. the search bar query)
+    /// that must sit on top of its own overlay background.
+    OverlayGlyph {
         page: u32,
         /// UV rect in atlas pixels (u0, v0, u1, v1).
         u0: f32,
@@ -276,6 +302,24 @@ pub struct TabBar {
     pub height_px: f32,
 }
 
+/// Search overlay state: match highlights plus the minimal search bar.
+#[derive(Clone, Debug, Default)]
+pub struct SearchView {
+    /// Match ranges as (line, start_col, end_col inclusive), sorted by
+    /// line then column. Bounded by the app (result cap).
+    pub ranges: Vec<(koga_core::grid::Line, u16, u16)>,
+    /// Index into `ranges` of the current match (drawn brighter).
+    pub current: Option<usize>,
+    /// The query text shown in the bar.
+    pub query: String,
+    /// Total matches found (equals ranges.len() unless capped).
+    pub total: usize,
+    /// True when the result list was truncated at the app's cap.
+    pub capped: bool,
+    /// Case-insensitive matching is active (shown as an indicator).
+    pub case_insensitive: bool,
+}
+
 /// Per-frame view state: scrollback offset, selection, IME, time.
 #[derive(Clone, Debug, Default)]
 pub struct ViewState {
@@ -288,6 +332,8 @@ pub struct ViewState {
     pub focused: bool,
     /// Tab bar overlay; None hides it (single-tab mode).
     pub tab_bar: Option<TabBar>,
+    /// Search overlay; None when the search bar is closed.
+    pub search: Option<SearchView>,
 }
 
 /// The xterm 256-color palette (16 system + 216 cube + 24 grays).
@@ -378,14 +424,34 @@ pub fn build_scene(
     // Selection range (normalized), if any.
     let sel = view.selection.as_ref().map(|s| s.normalized());
 
+    // Search match ranges for the displayed lines, looked up per row
+    // (ranges are sorted by line; binary search keeps this cheap even
+    // with the app's full result cap).
+    let search = view.search.as_ref();
+    let match_color = cfg.selection_background;
+    let current_color = Rgba::new(
+        (match_color.r + 0.25).min(1.0),
+        (match_color.g + 0.25).min(1.0),
+        (match_color.b + 0.25).min(1.0),
+        (match_color.a + 0.25).min(1.0),
+    );
+    let ranges_for = |line: koga_core::grid::Line| -> (usize, usize) {
+        let Some(sv) = search else { return (0, 0) };
+        let lo = sv.ranges.partition_point(|(l, _, _)| *l < line);
+        let hi = sv.ranges.partition_point(|(l, _, _)| *l <= line);
+        (lo, hi)
+    };
+
     // Line displayed at screen row `row_idx` (may be a history line).
     let view_line = |row_idx: usize| Line(row_idx as isize - scroll);
 
-    // Pass 1: cell backgrounds + selection.
+    // Pass 1: cell backgrounds + selection + search highlights.
     for row_idx in 0..rows {
         let line = view_line(row_idx);
         let Some(row) = grid.line(line) else { continue };
         let y = pad_y + row_idx as f32 * ch;
+        // Match ranges on this line (empty when search is closed).
+        let (mlo, mhi) = ranges_for(line);
         for col in 0..cols {
             let cell = row.cell(col);
             if cell.is_wide_spacer() {
@@ -423,6 +489,28 @@ pub fn build_scene(
                         h: ch,
                         color: cfg.selection_background,
                     });
+                }
+            }
+
+            // Search match highlight.
+            if mlo < mhi {
+                if let Some(sv) = search {
+                    for (i, (_, c0, c1)) in sv.ranges[mlo..mhi].iter().enumerate() {
+                        if col >= *c0 as usize && col <= *c1 as usize {
+                            scene.items.push(RenderItem::Rect {
+                                x,
+                                y,
+                                w,
+                                h: ch,
+                                color: if sv.current == Some(mlo + i) {
+                                    current_color
+                                } else {
+                                    match_color
+                                },
+                            });
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -563,7 +651,112 @@ pub fn build_scene(
         }
     }
 
+    // Pass 6: search bar overlay (top z-order) at the bottom edge.
+    if let Some(sv) = &view.search {
+        push_search_bar(
+            &mut scene, fs, cfg, sv, width_px, height_px, cw, ch, m.baseline, pad_x,
+        );
+    }
+
     scene
+}
+
+/// Draw the minimal search bar: a bottom-edge overlay with the query
+/// on the left and the match counter on the right. Monochrome, one
+/// cell of height plus a small margin, no decorative elements.
+#[allow(clippy::too_many_arguments)]
+fn push_search_bar(
+    scene: &mut Scene,
+    fs: &mut FontSystem,
+    cfg: &RenderConfig,
+    sv: &SearchView,
+    width_px: u32,
+    height_px: u32,
+    cw: f32,
+    ch: f32,
+    baseline: f32,
+    pad_x: f32,
+) {
+    let bar_h = ch + 4.0;
+    let y0 = height_px as f32 - bar_h;
+    if y0 < 0.0 {
+        return;
+    }
+    let bg = cfg.background;
+    let fg = cfg.foreground;
+    let bar_bg = mix_rgb(bg, fg, 0.10);
+    let border = mix_rgb(bg, fg, 0.28);
+    let dim_fg = mix_rgb(bg, fg, 0.55);
+
+    scene.items.push(RenderItem::OverlayRect {
+        x: 0.0,
+        y: y0,
+        w: width_px as f32,
+        h: bar_h,
+        color: Rgba::from_rgb(bar_bg, 1.0),
+    });
+    scene.items.push(RenderItem::OverlayRect {
+        x: 0.0,
+        y: y0,
+        w: width_px as f32,
+        h: 1.0,
+        color: Rgba::from_rgb(border, 1.0),
+    });
+
+    let text_y = y0 + (bar_h - ch) * 0.5;
+    let pad = pad_x.max(cw * 0.5);
+
+    // Match counter, right-aligned.
+    let counter = if sv.query.is_empty() {
+        String::new()
+    } else if sv.total == 0 {
+        "0/0".to_string()
+    } else {
+        let cur = sv.current.map(|i| i + 1).unwrap_or(0);
+        format!("{}/{}{}", cur, sv.total, if sv.capped { "+" } else { "" })
+    };
+    let mut counter_w = 0.0;
+    if !counter.is_empty() {
+        if let Some((shaped, face)) = shape_ui_text(fs, &counter) {
+            counter_w = shaped.iter().map(|g| g.x_advance).sum::<f32>() + cw;
+            emit_ui_text(
+                scene,
+                fs,
+                &shaped,
+                face,
+                &counter,
+                width_px as f32 - pad - counter_w + cw * 0.5,
+                text_y,
+                Rgba::from_rgb(dim_fg, 1.0),
+                counter_w,
+                baseline,
+                true,
+            );
+        }
+    }
+
+    // Query text, left-aligned, clipped before the counter.
+    let query_text = format!(
+        "/ {}{}",
+        sv.query,
+        if sv.case_insensitive { "  [aa]" } else { "" }
+    );
+    if let Some((shaped, face)) = shape_ui_text(fs, &query_text) {
+        let max_w = (width_px as f32 - pad * 2.0 - counter_w - cw).max(cw);
+        emit_ui_text(
+            scene,
+            fs,
+            &shaped,
+            face,
+            &query_text,
+            pad,
+            text_y,
+            Rgba::from_rgb(fg, 1.0),
+            max_w,
+            baseline,
+            true,
+        );
+    }
 }
 
 /// Compute the placed quads for the configured background image.
@@ -735,6 +928,7 @@ fn push_tab_bar(
             color,
             max_title_w,
             baseline,
+            false,
         );
         x += w;
     }
@@ -767,6 +961,7 @@ fn emit_ui_text(
     color: Rgba,
     max_width: f32,
     baseline: f32,
+    overlay: bool,
 ) {
     let mut pen = x;
     for sg in shaped {
@@ -788,18 +983,34 @@ fn emit_ui_text(
             let gx = pen + sg.x_offset + cached.bearing_x;
             let baseline_y = y_top + baseline;
             let gy = baseline_y - (cached.bearing_y + cached.height as f32) - sg.y_offset;
-            scene.items.push(RenderItem::Glyph {
-                page: cached.page,
-                u0,
-                v0,
-                u1,
-                v1,
-                x: gx,
-                y: gy,
-                w: cached.width as f32,
-                h: cached.height as f32,
-                color,
-            });
+            let (w, h) = (cached.width as f32, cached.height as f32);
+            if overlay {
+                scene.items.push(RenderItem::OverlayGlyph {
+                    page: cached.page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x: gx,
+                    y: gy,
+                    w,
+                    h,
+                    color,
+                });
+            } else {
+                scene.items.push(RenderItem::Glyph {
+                    page: cached.page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x: gx,
+                    y: gy,
+                    w,
+                    h,
+                    color,
+                });
+            }
         }
         pen += sg.x_advance;
     }

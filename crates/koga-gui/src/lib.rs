@@ -174,10 +174,25 @@ struct Tab {
     last_click: Option<(Instant, Point)>,
     scroll_offset: usize,
     ime: ImeComposition,
+    search: Option<SearchState>,
     dirty: bool,
     modify_other_keys: u8,
     kitty_flags: u16,
 }
+
+/// Per-tab scrollback search state (the GUI side of the search UI).
+/// Result list is bounded by SEARCH_MATCH_CAP to keep memory and
+/// per-frame highlight work bounded on huge scrollback buffers.
+struct SearchState {
+    query: String,
+    case_insensitive: bool,
+    matches: Vec<koga_core::search::Match>,
+    current: Option<usize>,
+    capped: bool,
+}
+
+/// Maximum matches held per search; the bar shows "N+" when capped.
+const SEARCH_MATCH_CAP: usize = 1000;
 
 impl Tab {
     fn write_input(&mut self, bytes: &[u8]) {
@@ -684,6 +699,7 @@ fn spawn_tab(
         last_click: None,
         scroll_offset: 0,
         ime: ImeComposition::default(),
+        search: None,
         dirty: true,
         modify_other_keys: 0,
         kitty_flags: 0,
@@ -913,8 +929,11 @@ impl App {
         if tab.term.damage().is_damaged() {
             tab.term.take_damage();
             tab.dirty = true;
-            // New output snaps the view back to the live bottom.
-            tab.scroll_offset = 0;
+            // New output snaps the view back to the live bottom, unless
+            // the user is inspecting scrollback via the search UI.
+            if tab.search.is_none() {
+                tab.scroll_offset = 0;
+            }
         }
     }
 
@@ -982,6 +1001,7 @@ impl App {
             time_seconds: self.start_time.elapsed().as_secs_f32(),
             focused: self.focused,
             tab_bar,
+            search: self.search_view(),
         };
         let scene = build_scene(&tab.term, &mut self.fs, &self.render_cfg, &view);
         self.backend.render(&scene, &self.fs);
@@ -1225,8 +1245,18 @@ impl App {
                     self.change_font_size(0.0);
                     return;
                 }
+                Key::Character(c) if c.eq_ignore_ascii_case("f") => {
+                    self.open_search();
+                    return;
+                }
                 _ => {}
             }
+        }
+
+        // Search bar open: keys go to the search input, never the PTY.
+        if self.tabs[self.active].search.is_some() {
+            self.on_search_key(event, mods);
+            return;
         }
 
         let (key, text) = map_key(event);
@@ -1256,6 +1286,144 @@ impl App {
         }
     }
 
+    // -- search ------------------------------------------------------------
+
+    /// Open the search bar for the active tab (Ctrl+Shift+F / Cmd+F).
+    fn open_search(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        if tab.search.is_none() {
+            tab.search = Some(SearchState {
+                query: String::new(),
+                case_insensitive: false,
+                matches: Vec::new(),
+                current: None,
+                capped: false,
+            });
+        }
+        tab.dirty = true;
+        self.window.request_redraw();
+    }
+
+    /// Close the search bar; keyboard focus returns to the terminal.
+    fn close_search(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        tab.search = None;
+        tab.dirty = true;
+        self.window.request_redraw();
+    }
+
+    /// Handle one key while the search bar is open. Search keys never
+    /// reach the PTY.
+    fn on_search_key(&mut self, event: &winit::event::KeyEvent, mods: Modifiers) {
+        match event.logical_key.as_ref() {
+            Key::Named(NamedKey::Escape) => self.close_search(),
+            Key::Named(NamedKey::Enter) => self.step_search(if mods.shift { -1 } else { 1 }),
+            Key::Named(NamedKey::ArrowDown) => self.step_search(1),
+            Key::Named(NamedKey::ArrowUp) => self.step_search(-1),
+            Key::Named(NamedKey::Backspace) => {
+                {
+                    let tab = &mut self.tabs[self.active];
+                    if let Some(s) = &mut tab.search {
+                        s.query.pop();
+                    }
+                }
+                self.run_search();
+            }
+            Key::Character(c) if mods.alt && c.eq_ignore_ascii_case("c") => {
+                {
+                    let tab = &mut self.tabs[self.active];
+                    if let Some(s) = &mut tab.search {
+                        s.case_insensitive = !s.case_insensitive;
+                    }
+                }
+                self.run_search();
+            }
+            Key::Character(c) if !mods.ctrl && !mods.super_key => {
+                {
+                    let tab = &mut self.tabs[self.active];
+                    if let Some(s) = &mut tab.search {
+                        s.query.push_str(c);
+                    }
+                }
+                self.run_search();
+            }
+            _ => {}
+        }
+    }
+
+    /// Re-run the search after the query or options changed. The result
+    /// list is bounded by SEARCH_MATCH_CAP; the scan stops early once
+    /// the cap is exceeded.
+    fn run_search(&mut self) {
+        {
+            let tab = &mut self.tabs[self.active];
+            let Some(s) = &mut tab.search else { return };
+            if s.query.is_empty() {
+                s.matches.clear();
+                s.current = None;
+                s.capped = false;
+            } else {
+                let mut matches = koga_core::search::find_all_limited(
+                    tab.term.grid(),
+                    &s.query,
+                    s.case_insensitive,
+                    SEARCH_MATCH_CAP + 1,
+                );
+                s.capped = matches.len() > SEARCH_MATCH_CAP;
+                matches.truncate(SEARCH_MATCH_CAP);
+                s.current = if matches.is_empty() { None } else { Some(0) };
+                s.matches = matches;
+            }
+            tab.dirty = true;
+        }
+        self.window.request_redraw();
+    }
+
+    /// Move to the next/previous match, scrolling it into view when it
+    /// is off-screen.
+    fn step_search(&mut self, delta: isize) {
+        {
+            let tab = &mut self.tabs[self.active];
+            let Some(s) = &mut tab.search else { return };
+            if s.matches.is_empty() {
+                return;
+            }
+            let n = s.matches.len();
+            let cur = s.current.unwrap_or(0) as isize;
+            let next = (cur + delta).rem_euclid(n as isize) as usize;
+            s.current = Some(next);
+            let m = s.matches[next];
+            let rows = tab.term.rows() as isize;
+            let scroll = tab.scroll_offset as isize;
+            let line = m.start.line.0;
+            let visible = line >= -scroll && line < rows - scroll;
+            if !visible {
+                // Center the match line; clamp to the scrollback depth.
+                let off = (-line + rows / 2).max(0) as usize;
+                tab.scroll_offset = off.min(tab.term.grid().history_size());
+            }
+            tab.dirty = true;
+        }
+        self.window.request_redraw();
+    }
+
+    /// Build the render-side search view for the active tab.
+    fn search_view(&self) -> Option<koga_render::SearchView> {
+        let s = self.tabs[self.active].search.as_ref()?;
+        Some(koga_render::SearchView {
+            ranges: s
+                .matches
+                .iter()
+                .map(|m| (m.start.line, m.start.col as u16, m.end.col as u16))
+                .collect(),
+            current: s.current,
+            query: s.query.clone(),
+            total: s.matches.len(),
+            capped: s.capped,
+            case_insensitive: s.case_insensitive,
+        })
+    }
+
     fn on_ime(&mut self, ime: Ime) {
         match ime {
             Ime::Enabled => {
@@ -1278,13 +1446,27 @@ impl App {
                 self.window.request_redraw();
             }
             Ime::Commit(text) => {
-                let tab = &mut self.tabs[self.active];
-                tab.ime.preedit.clear();
-                if !text.is_empty() {
-                    let bytes = koga_input::encode_text(&text, false);
-                    tab.write_input(&bytes);
+                if self.tabs[self.active].search.is_some() {
+                    // The search bar has keyboard focus: committed text
+                    // extends the query, never the PTY.
+                    {
+                        let tab = &mut self.tabs[self.active];
+                        tab.ime.preedit.clear();
+                        if let Some(s) = &mut tab.search {
+                            s.query.push_str(&text);
+                        }
+                        tab.dirty = true;
+                    }
+                    self.run_search();
+                } else {
+                    let tab = &mut self.tabs[self.active];
+                    tab.ime.preedit.clear();
+                    if !text.is_empty() {
+                        let bytes = koga_input::encode_text(&text, false);
+                        tab.write_input(&bytes);
+                    }
+                    tab.dirty = true;
                 }
-                tab.dirty = true;
             }
         }
     }

@@ -110,7 +110,19 @@ fn cell_map(grid: &Grid, logical: &LogicalLine) -> Vec<(Line, usize)> {
 /// Find all matches of `needle` in the grid (history + screen).
 /// Returns matches in absolute order (oldest first).
 pub fn find_all(grid: &Grid, needle: &str, case_insensitive: bool) -> Vec<Match> {
-    if needle.is_empty() {
+    find_all_limited(grid, needle, case_insensitive, usize::MAX)
+}
+
+/// `find_all` with a result cap. Stops scanning once `limit` matches
+/// are collected, bounding both memory and latency for queries with
+/// very many hits over large scrollback buffers.
+pub fn find_all_limited(
+    grid: &Grid,
+    needle: &str,
+    case_insensitive: bool,
+    limit: usize,
+) -> Vec<Match> {
+    if needle.is_empty() || limit == 0 {
         return Vec::new();
     }
     let needle_cmp = if case_insensitive {
@@ -156,6 +168,9 @@ pub fn find_all(grid: &Grid, needle: &str, case_insensitive: bool) -> Vec<Match>
                     start: Point::new(sl, sc),
                     end: Point::new(el, ec),
                 });
+                if results.len() >= limit {
+                    return results;
+                }
             }
         }
     }
@@ -281,5 +296,13 @@ mod tests {
         let matches = find_all(t.grid(), "世界", false);
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].start, Point::new(Line(0), 4)); // a=0 世=1-2 b=3 世=4-5
+    }
+
+    #[test]
+    fn limited_search_caps_results() {
+        let t = term_with(&["foo foo foo foo foo"]);
+        assert_eq!(find_all_limited(t.grid(), "foo", false, 3).len(), 3);
+        assert_eq!(find_all_limited(t.grid(), "foo", false, 0).len(), 0);
+        assert_eq!(find_all_limited(t.grid(), "foo", false, 100).len(), 5);
     }
 }

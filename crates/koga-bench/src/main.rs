@@ -275,6 +275,17 @@ fn bench_scrollback(stats: &mut Vec<Stats>) {
     }
     stats.push(s);
 
+    // The GUI's capped search (SEARCH_MATCH_CAP = 1000): stops early
+    // once the cap is exceeded, bounding latency for hit-heavy queries.
+    let mut s = Stats::new("search 100k lines (hit, capped 1000)");
+    for _ in 0..5 {
+        let start = Instant::now();
+        let matches = search::find_all_limited(t.grid(), "yyyy", false, 1001);
+        s.record(start.elapsed());
+        assert!(matches.len() <= 1001);
+    }
+    stats.push(s);
+
     // Selection copy across the whole buffer.
     let mut s = Stats::new("selection copy 100k lines");
     for _ in 0..5 {

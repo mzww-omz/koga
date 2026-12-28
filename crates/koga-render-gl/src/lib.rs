@@ -263,7 +263,10 @@ impl GlRenderer {
 
         // Collect draw batches first (no GL calls, no borrows held).
         let mut rect_verts: Vec<f32> = Vec::new();
+        let mut overlay_rect_verts: Vec<f32> = Vec::new();
         let mut glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
+            std::collections::BTreeMap::new();
+        let mut overlay_glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
             std::collections::BTreeMap::new();
         let mut color_glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
             std::collections::BTreeMap::new();
@@ -271,6 +274,9 @@ impl GlRenderer {
             match item {
                 RenderItem::Rect { x, y, w, h, color } => {
                     push_rect(&mut rect_verts, *x, *y, *w, *h, *color);
+                }
+                RenderItem::OverlayRect { x, y, w, h, color } => {
+                    push_rect(&mut overlay_rect_verts, *x, *y, *w, *h, *color);
                 }
                 RenderItem::Glyph {
                     page,
@@ -285,6 +291,21 @@ impl GlRenderer {
                     color,
                 } => {
                     let verts = glyphs_by_page.entry(*page).or_default();
+                    push_glyph(verts, *x, *y, *w, *h, *u0, *v0, *u1, *v1, *color);
+                }
+                RenderItem::OverlayGlyph {
+                    page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x,
+                    y,
+                    w,
+                    h,
+                    color,
+                } => {
+                    let verts = overlay_glyphs_by_page.entry(*page).or_default();
                     push_glyph(verts, *x, *y, *w, *h, *u0, *v0, *u1, *v1, *color);
                 }
                 RenderItem::ColorGlyph {
@@ -319,7 +340,7 @@ impl GlRenderer {
         }
 
         // Upload changed atlas pages before drawing.
-        for page in glyphs_by_page.keys() {
+        for page in glyphs_by_page.keys().chain(overlay_glyphs_by_page.keys()) {
             self.ensure_atlas_texture(*page, fs);
         }
         for page in color_glyphs_by_page.keys() {
@@ -453,6 +474,69 @@ impl GlRenderer {
             .any(|p| p.layer == koga_render::ImageLayer::AboveText)
         {
             draw_calls += self.draw_images(scene, koga_render::ImageLayer::AboveText);
+        }
+
+        // -- overlay rects (top z-order) -------------------------------
+        // UI overlays (search bar) whose background must cover text.
+        if !overlay_rect_verts.is_empty() {
+            unsafe {
+                let gl = &self.gl;
+                gl.use_program(Some(self.rect_program));
+                gl.uniform_2_f32(
+                    Some(&self.rect_screen_uniform),
+                    self.width as f32,
+                    self.height as f32,
+                );
+                gl.bind_vertex_array(Some(self.rect_vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.rect_vbo));
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    slice_as_bytes(&overlay_rect_verts),
+                    glow::STREAM_DRAW,
+                );
+                gl.draw_arrays(glow::TRIANGLES, 0, (overlay_rect_verts.len() / 6) as i32);
+                gl.bind_vertex_array(None);
+            }
+            draw_calls += 1;
+        }
+
+        // -- overlay glyphs (top z-order, after overlay rects) ----------
+        // UI overlay text (search bar) on top of its own background.
+        for (page, verts) in &overlay_glyphs_by_page {
+            if verts.is_empty() {
+                continue;
+            }
+            let Some(Some(tex)) = self.atlas_textures.get(*page as usize) else {
+                continue;
+            };
+            unsafe {
+                let gl = &self.gl;
+                gl.use_program(Some(self.glyph_program));
+                gl.uniform_2_f32(
+                    Some(&self.glyph_screen_uniform),
+                    self.width as f32,
+                    self.height as f32,
+                );
+                gl.uniform_2_f32(
+                    Some(&self.glyph_atlas_size_uniform),
+                    koga_text::atlas::PAGE_SIZE as f32,
+                    koga_text::atlas::PAGE_SIZE as f32,
+                );
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
+                gl.uniform_1_i32(Some(&self.glyph_atlas_uniform), 0);
+                gl.bind_vertex_array(Some(self.glyph_vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.glyph_vbo));
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    slice_as_bytes(verts),
+                    glow::STREAM_DRAW,
+                );
+                gl.draw_arrays(glow::TRIANGLES, 0, (verts.len() / 8) as i32);
+                gl.bind_vertex_array(None);
+            }
+            draw_calls += 1;
+            glyph_vertices += verts.len() / 8;
         }
         self.last_glyph_vertices = glyph_vertices;
         self.last_draw_calls = draw_calls;

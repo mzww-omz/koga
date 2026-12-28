@@ -382,7 +382,10 @@ impl MetalRenderer {
 
         // Collect draw batches first (no Metal calls, no borrows held).
         let mut rect_verts: Vec<f32> = Vec::new();
+        let mut overlay_rect_verts: Vec<f32> = Vec::new();
         let mut glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
+            std::collections::BTreeMap::new();
+        let mut overlay_glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
             std::collections::BTreeMap::new();
         let mut color_glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
             std::collections::BTreeMap::new();
@@ -390,6 +393,9 @@ impl MetalRenderer {
             match item {
                 RenderItem::Rect { x, y, w, h, color } => {
                     push_rect_verts(&mut rect_verts, *x, *y, *w, *h, *color);
+                }
+                RenderItem::OverlayRect { x, y, w, h, color } => {
+                    push_rect_verts(&mut overlay_rect_verts, *x, *y, *w, *h, *color);
                 }
                 RenderItem::Glyph {
                     page,
@@ -404,6 +410,21 @@ impl MetalRenderer {
                     color,
                 } => {
                     let verts = glyphs_by_page.entry(*page).or_default();
+                    push_glyph_verts(verts, *x, *y, *w, *h, *u0, *v0, *u1, *v1, *color);
+                }
+                RenderItem::OverlayGlyph {
+                    page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x,
+                    y,
+                    w,
+                    h,
+                    color,
+                } => {
+                    let verts = overlay_glyphs_by_page.entry(*page).or_default();
                     push_glyph_verts(verts, *x, *y, *w, *h, *u0, *v0, *u1, *v1, *color);
                 }
                 RenderItem::ColorGlyph {
@@ -437,7 +458,7 @@ impl MetalRenderer {
         }
 
         // Upload changed atlas pages before drawing.
-        for page in glyphs_by_page.keys() {
+        for page in glyphs_by_page.keys().chain(overlay_glyphs_by_page.keys()) {
             self.ensure_atlas_texture(*page, fs);
         }
         for page in color_glyphs_by_page.keys() {
@@ -580,6 +601,51 @@ impl MetalRenderer {
             .any(|p| p.layer == koga_render::ImageLayer::AboveText)
         {
             draw_calls += self.draw_images(&encoder, scene, koga_render::ImageLayer::AboveText);
+        }
+
+        // -- overlay rects (top z-order) -------------------------------
+        // UI overlays (search bar) whose background must cover text.
+        if !overlay_rect_verts.is_empty() {
+            self.write_rect_buffer(&overlay_rect_verts);
+            encoder.setRenderPipelineState(&self.rect_pipeline);
+            unsafe {
+                encoder.setVertexBuffer_offset_atIndex(Some(&*self.rect_buffer), 0, 0);
+                encoder.drawPrimitives_vertexStart_vertexCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    overlay_rect_verts.len() / RECT_VERTEX_FLOATS,
+                );
+            }
+            draw_calls += 1;
+        }
+
+        // -- overlay glyphs (top z-order, after overlay rects) ----------
+        // UI overlay text (search bar) on top of its own background.
+        for (page, verts) in &overlay_glyphs_by_page {
+            if verts.is_empty() {
+                continue;
+            }
+            let Some(tex) = self
+                .atlas_textures
+                .get(*page as usize)
+                .and_then(|t| t.as_ref())
+                .cloned()
+            else {
+                continue;
+            };
+            self.write_glyph_buffer(verts);
+            encoder.setRenderPipelineState(&self.glyph_pipeline);
+            unsafe {
+                encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
+                encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
+                encoder.drawPrimitives_vertexStart_vertexCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    verts.len() / GLYPH_VERTEX_FLOATS,
+                );
+            }
+            draw_calls += 1;
+            glyph_vertices += verts.len() / GLYPH_VERTEX_FLOATS;
         }
 
         encoder.endEncoding();

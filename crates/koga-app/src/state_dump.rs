@@ -102,11 +102,14 @@ pub fn dump_state_json(term: &Terminal) -> String {
         None => out.push_str("  \"cwd\": null,\n"),
     }
     let cur = term.cursor();
+    // Effective visibility: the cursor's own state (DECSCUSR) conjunct
+    // DECTCEM mode 25, matching what the renderer draws.
+    let effective_visible = cur.visible && term.modes.cursor_visible;
     out.push_str(&format!(
         "  \"cursor\": {{\"row\": {}, \"col\": {}, \"visible\": {}, \"style\": \"{:?}\", \"fg\": {}, \"bg\": {}}},\n",
         cur.point.line.0,
         cur.point.col,
-        cur.visible,
+        effective_visible,
         cur.style,
         color_json(&cur.pen.fg),
         color_json(&cur.pen.bg)

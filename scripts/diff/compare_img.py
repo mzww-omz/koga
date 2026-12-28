@@ -2,22 +2,35 @@
 """Screenshot comparison utility for Phase VII (section 5).
 
 Compares a reference-terminal screenshot against a koga screenshot at the
-cell-grid level, with configurable rasterization tolerance, and classifies
+cell-grid level with configurable rasterization tolerance, and classifies
 differences semantically instead of flagging every pixel:
 
-  - missing_background : cell background color differs, no glyph in either
-  - missing_glyph      : reference cell has glyph ink, koga cell is blank
-  - extra_glyph        : koga cell has ink, reference is blank
-  - wrong_color       : both have ink, mean color differs beyond tolerance
-  - positioning       : ink present in both but offset (best-match shift)
-  - clipping_seam     : differences concentrated on cell boundaries
-  - antialiasing      : small per-pixel deltas only (within tolerance;
-                        reported separately, not counted as defects)
+  Semantic (defect candidates, counted in semantic_differences):
+    missing_background : both cells blank, backgrounds differ beyond tol
+    wrong_background   : both cells have ink, backgrounds differ beyond tol
+    missing_glyph      : reference cell has glyph ink, koga cell is blank
+    extra_glyph        : koga cell has ink, reference cell is blank
+    wrong_color        : both have ink, mean ink color differs beyond tol
+    positioning        : ink present in both but centroid offset beyond
+                         20% of the cell size
+
+  Non-semantic (reported as statistics, not defects):
+    rasterization      : both have ink, aligned, colors match, but
+                         per-pixel deltas exceed tolerance (antialiasing,
+                         hinting, gamma — different renderers legitimately
+                         differ here)
+
+Cell geometry: each image is sliced with its own (possibly fractional)
+cell size — renderers legitimately produce different cell pixel sizes —
+and koga cells are resampled to the reference cell size before
+classification. Cell boundaries are rounded per cell so fractional cell
+widths do not accumulate drift.
 
 Usage:
   compare_img.py REF.png KOGA.png --cols 80 --rows 24 \
-      [--cell-w N --cell-h N --pad-x N --pad-y N] \
-      [--tolerance N] [--outdir DIR] [--diff-image PATH]
+      [--ref-cell-w N --ref-cell-h N] [--koga-cell-w N --koga-cell-h N] \
+      [--pad-x N --pad-y N] [--tolerance N] [--outdir DIR] \
+      [--diff-image PATH]
 
 Exit 0 = no semantic differences, 1 = differences found, 2 = error.
 """
@@ -34,26 +47,38 @@ def load_rgb(path):
     return np.asarray(img).astype(np.int16)
 
 
-def cell_grid(img, cols, rows, cell_w, cell_h, pad_x, pad_y):
-    """Slice the image into a rows x cols x cell_h x cell_w x 3 array."""
+def cell_boundaries(length, cells, cell, pad):
+    """Per-cell pixel boundaries for a (possibly fractional) cell size."""
+    if cell is None:
+        cell = (length - 2 * pad) / cells
+    edges = [int(round(pad + i * cell)) for i in range(cells + 1)]
+    edges[-1] = min(edges[-1], length)
+    return edges, cell
+
+
+def slice_grid(img, cols, rows, cell_w, cell_h, pad_x, pad_y):
+    """Slice the image into a list of rows x cols cell arrays."""
     h, w, _ = img.shape
-    if cell_w is None:
-        cell_w = (w - 2 * pad_x) // cols
-    if cell_h is None:
-        cell_h = (h - 2 * pad_y) // rows
-    grid = np.zeros((rows, cols, cell_h, cell_w, 3), dtype=np.int16)
+    xs, cw = cell_boundaries(w, cols, cell_w, pad_x)
+    ys, ch = cell_boundaries(h, rows, cell_h, pad_y)
+    grid = []
     for r in range(rows):
+        row = []
         for c in range(cols):
-            y0 = pad_y + r * cell_h
-            x0 = pad_x + c * cell_w
-            grid[r, c] = img[y0:y0 + cell_h, x0:x0 + cell_w]
-    return grid, cell_w, cell_h
+            row.append(img[ys[r]:ys[r + 1], xs[c]:xs[c + 1]])
+        grid.append(row)
+    return grid, cw, ch
 
 
-def cell_ink(cell, bg, thresh=40):
-    """Fraction of pixels differing from the cell background estimate."""
-    diff = np.abs(cell - bg).sum(axis=2)
-    return float((diff > thresh).mean())
+def resize_cell(cell, target_h, target_w):
+    """Resample a cell to (target_h, target_w) for cross-renderer
+    comparison (different fonts produce different cell pixel sizes)."""
+    h, w, _ = cell.shape
+    if (h, w) == (target_h, target_w) or h == 0 or w == 0:
+        return cell
+    img = Image.fromarray(cell.astype(np.uint8))
+    img = img.resize((max(target_w, 1), max(target_h, 1)), Image.BILINEAR)
+    return np.asarray(img).astype(np.int16)
 
 
 def estimate_bg(cell):
@@ -63,56 +88,57 @@ def estimate_bg(cell):
     return colors[counts.argmax()]
 
 
-def resize_cell(cell, target_h, target_w):
-    """Resize a cell image to (target_h, target_w) for cross-renderer
-    comparison (different fonts produce different cell pixel sizes)."""
-    h, w, _ = cell.shape
-    if (h, w) == (target_h, target_w):
-        return cell
-    img = Image.fromarray(cell.astype(np.uint8))
-    img = img.resize((target_w, target_h), Image.BILINEAR)
-    return np.asarray(img).astype(np.int16)
+def ink_mask(cell, bg, thresh=40):
+    return np.abs(cell - bg).sum(axis=2) > thresh
+
+
+def centroid(mask):
+    ys, xs = np.nonzero(mask)
+    if len(ys) == 0:
+        return None
+    return float(xs.mean()), float(ys.mean())
 
 
 def classify(ref_cell, koga_cell, tol):
+    """Return (class, magnitude) or (None, 0). Classes starting with
+    'rasterization' are non-semantic."""
     ref_bg = estimate_bg(ref_cell)
     koga_bg = estimate_bg(koga_cell)
-    ref_ink = cell_ink(ref_cell, ref_bg)
-    koga_ink = cell_ink(koga_cell, koga_bg)
-
+    ref_ink = ink_mask(ref_cell, ref_bg)
+    koga_ink = ink_mask(koga_cell, koga_bg)
+    ref_frac = float(ref_ink.mean())
+    koga_frac = float(koga_ink.mean())
+    has_ref = ref_frac > 0.02
+    has_koga = koga_frac > 0.02
     bg_delta = int(np.abs(ref_bg - koga_bg).max())
-    has_ref_glyph = ref_ink > 0.02
-    has_koga_glyph = koga_ink > 0.02
 
-    if not has_ref_glyph and not has_koga_glyph:
+    if not has_ref and not has_koga:
         if bg_delta > tol:
             return "missing_background", bg_delta
         return None, 0
-    if has_ref_glyph and not has_koga_glyph:
-        return "missing_glyph", int(ref_ink * 100)
-    if has_koga_glyph and not has_ref_glyph:
-        return "extra_glyph", int(koga_ink * 100)
-    # Both have ink: compare mean color of ink pixels.
-    ref_mean = ref_cell.reshape(-1, 3).mean(axis=0)
-    koga_mean = koga_cell.reshape(-1, 3).mean(axis=0)
+    if has_ref and not has_koga:
+        return "missing_glyph", int(ref_frac * 100)
+    if has_koga and not has_ref:
+        return "extra_glyph", int(koga_frac * 100)
+
+    # Both cells have ink.
+    if bg_delta > tol:
+        return "wrong_background", bg_delta
+    ref_mean = ref_cell[ref_ink].mean(axis=0) if ref_ink.any() else ref_bg
+    koga_mean = koga_cell[koga_ink].mean(axis=0) if koga_ink.any() else koga_bg
     color_delta = int(np.abs(ref_mean - koga_mean).max())
     if color_delta > tol * 2:
         return "wrong_color", color_delta
-    # Positioning: try small shifts of the koga cell.
-    best = None
-    for dy in (-2, -1, 0, 1, 2):
-        for dx in (-2, -1, 0, 1, 2):
-            if dx == 0 and dy == 0:
-                continue
-            shifted = np.roll(np.roll(koga_cell, dy, axis=0), dx, axis=1)
-            d = int(np.abs(ref_cell - shifted).mean())
-            if best is None or d < best[0]:
-                best = (d, dx, dy)
-    direct = int(np.abs(ref_cell - koga_cell).mean())
-    if best and best[0] + 8 < direct:
-        return "positioning", best[0]
+    rc = centroid(ref_ink)
+    kc = centroid(koga_ink)
+    h, w, _ = ref_cell.shape
+    if rc and kc:
+        dist = ((rc[0] - kc[0]) ** 2 + (rc[1] - kc[1]) ** 2) ** 0.5
+        if dist > 0.2 * min(h, w):
+            return "positioning", round(dist, 2)
+    direct = float(np.abs(ref_cell - koga_cell).mean())
     if direct > tol:
-        return "wrong_color", direct
+        return "rasterization", round(direct, 2)
     return None, 0
 
 
@@ -122,8 +148,10 @@ def main():
     ap.add_argument("koga")
     ap.add_argument("--cols", type=int, required=True)
     ap.add_argument("--rows", type=int, required=True)
-    ap.add_argument("--cell-w", type=int, default=None)
-    ap.add_argument("--cell-h", type=int, default=None)
+    ap.add_argument("--ref-cell-w", type=float, default=None)
+    ap.add_argument("--ref-cell-h", type=float, default=None)
+    ap.add_argument("--koga-cell-w", type=float, default=None)
+    ap.add_argument("--koga-cell-h", type=float, default=None)
     ap.add_argument("--pad-x", type=int, default=0)
     ap.add_argument("--pad-y", type=int, default=0)
     ap.add_argument("--tolerance", type=int, default=24,
@@ -135,24 +163,37 @@ def main():
     ref = load_rgb(args.ref)
     koga = load_rgb(args.koga)
 
-    # Each renderer may produce different window pixel sizes; compare at
-    # the cell-grid level, resizing koga's cells to the reference cell
-    # size before classification.
-    ref_grid, cw, ch = cell_grid(ref, args.cols, args.rows,
-                                 args.cell_w, args.cell_h,
-                                 args.pad_x, args.pad_y)
-    koga_grid, kw, kh = cell_grid(koga, args.cols, args.rows,
-                                  args.cell_w, args.cell_h,
+    ref_grid, cw, ch = slice_grid(ref, args.cols, args.rows,
+                                  args.ref_cell_w, args.ref_cell_h,
                                   args.pad_x, args.pad_y)
-    if (kw, kh) != (cw, ch):
-        koga_grid = np.stack([
-            np.stack([resize_cell(koga_grid[r, c], ch, cw)
-                      for c in range(args.cols)])
-            for r in range(args.rows)
-        ])
+    koga_grid, kw, kh = slice_grid(koga, args.cols, args.rows,
+                                   args.koga_cell_w, args.koga_cell_h,
+                                   args.pad_x, args.pad_y)
+
+    # Resample koga cells to the reference cell size for comparison.
+    th = max(int(round(ch)), 1)
+    tw = max(int(round(cw)), 1)
+    koga_grid = [[resize_cell(koga_grid[r][c], th, tw)
+                  for c in range(args.cols)] for r in range(args.rows)]
+    ref_grid = [[resize_cell(ref_grid[r][c], th, tw)
+                 for c in range(args.cols)] for r in range(args.rows)]
 
     counts = {}
+    rasterization = 0
     details = []
+    for r in range(args.rows):
+        for c in range(args.cols):
+            cls, magnitude = classify(ref_grid[r][c], koga_grid[r][c],
+                                      args.tolerance)
+            if cls is None:
+                continue
+            if cls == "rasterization":
+                rasterization += 1
+                continue
+            counts[cls] = counts.get(cls, 0) + 1
+            details.append({"row": r, "col": c, "class": cls,
+                            "magnitude": magnitude})
+
     # Pixel-level diff image requires equal shapes; pad the smaller.
     h = max(ref.shape[0], koga.shape[0])
     w = max(ref.shape[1], koga.shape[1])
@@ -161,16 +202,6 @@ def main():
     ref_p[:ref.shape[0], :ref.shape[1]] = ref
     koga_p[:koga.shape[0], :koga.shape[1]] = koga
     diff_img = np.abs(ref_p - koga_p).astype(np.uint8)
-    for r in range(args.rows):
-        for c in range(args.cols):
-            cls, magnitude = classify(ref_grid[r, c], koga_grid[r, c],
-                                      args.tolerance)
-            if cls:
-                counts[cls] = counts.get(cls, 0) + 1
-                details.append({"row": r, "col": c, "class": cls,
-                                "magnitude": magnitude})
-
-    # Antialiasing-only pixels: small deltas everywhere.
     small = int((diff_img.max(axis=2) <= args.tolerance).mean() * 100)
 
     report = {
@@ -185,6 +216,7 @@ def main():
         "tolerance": args.tolerance,
         "semantic_differences": counts,
         "total_semantic_cells": sum(counts.values()),
+        "rasterization_cells": rasterization,
         "pixels_within_tolerance_pct": small,
         "details": details[:200],
     }
@@ -197,7 +229,6 @@ def main():
     print(out)
 
     if args.diff_image:
-        # Amplified absolute difference for visual inspection.
         amp = np.clip(diff_img.astype(np.int32) * 4, 0, 255).astype(np.uint8)
         Image.fromarray(amp).save(args.diff_image)
 

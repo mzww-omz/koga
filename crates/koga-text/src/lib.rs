@@ -425,14 +425,25 @@ impl FontSystem {
         };
         let face = self.face(id);
         let px = self.px_size;
-        // Cell width: advance of 'M' (wide ASCII) — monospace fonts give
-        // the same advance for all ASCII; fall back to '0'.
-        let advance = face
-            .fontdue
-            .rasterize('M', px)
-            .0
-            .advance_width
-            .max(face.fontdue.rasterize('0', px).0.advance_width);
+        // Cell width: integer, ceiled from the maximum ASCII advance —
+        // exactly what kitty does (calc_cell_width in freetype.c) and
+        // what xterm/alacritty/wezterm all do. Fractional cell widths
+        // put every glyph quad and every box-drawing/block-element
+        // pattern off the pixel grid; the backends' linear atlas
+        // sampling then bilinearly resampled all text into a uniform
+        // blur (coverage peaks never reached full intensity — found by
+        // screenshot diff against kitty). letter_spacing is therefore
+        // quantized to whole pixels along with the advance.
+        let mut advance: f32 = 0.0;
+        for code in 32u8..128 {
+            let a = face.fontdue.rasterize(code as char, px).0.advance_width;
+            if a > advance {
+                advance = a;
+            }
+        }
+        if advance <= 0.0 {
+            advance = face.fontdue.rasterize('M', px).0.advance_width;
+        }
         let line = face.fontdue.horizontal_line_metrics(px);
         let (ascent, descent) = match line {
             Some(m) => (m.ascent, m.descent),
@@ -440,13 +451,14 @@ impl FontSystem {
         };
         let cell_height = ((ascent - descent) * self.line_height).ceil().max(1.0);
         // Baseline sits at ascent from the top of the *unscaled* line box,
-        // centered within the (possibly taller) cell.
+        // centered within the (possibly taller) cell. Rounded to whole
+        // pixels like kitty's integer baseline.
         let content_height = ascent - descent;
         let top_pad = (cell_height - content_height) / 2.0;
         self.metrics = Metrics {
-            cell_width: (advance + self.letter_spacing).max(1.0),
+            cell_width: (advance + self.letter_spacing).ceil().max(1.0),
             cell_height,
-            baseline: top_pad + ascent,
+            baseline: (top_pad + ascent).round(),
             px_size: px,
         };
     }

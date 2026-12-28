@@ -401,3 +401,116 @@ fn tab_bar_hidden_when_none() {
     });
     assert!(!has_bar, "unexpected tab bar rect without tab_bar state");
 }
+
+/// Phase VII regression: DECTCEM (CSI ? 25 l) must hide the cursor
+/// visually. Previously the render gate only consulted
+/// `cursor().visible` (DECSCUSR state) and ignored `modes.cursor_visible`,
+/// so mode 25 had no visual effect (found by screenshot diff vs kitty,
+/// which hides the cursor correctly).
+#[test]
+fn dectcem_hides_cursor() {
+    let Some(mut fs) = test_fs() else { return };
+    let mut t = Terminal::new(80, 24, 100);
+    type_str(&mut t, "abc");
+    let cfg = RenderConfig::default();
+    let cursor_rects = |s: &Scene| {
+        s.items
+            .iter()
+            .filter(|i| matches!(i, RenderItem::Rect { w, h, .. } if *w > 5.0 && *h > 10.0))
+            .count()
+    };
+    let shown = build_scene(&t, &mut fs, &cfg, &view());
+    assert!(cursor_rects(&shown) > 0, "cursor drawn by default");
+
+    t.set_mode_dec(25, false);
+    let hidden = build_scene(&t, &mut fs, &cfg, &view());
+    assert_eq!(
+        cursor_rects(&hidden),
+        0,
+        "DECTCEM reset must hide the cursor"
+    );
+
+    t.set_mode_dec(25, true);
+    let reshown = build_scene(&t, &mut fs, &cfg, &view());
+    assert!(cursor_rects(&reshown) > 0, "DECTCEM set restores cursor");
+}
+
+// ---- procedural box drawing / block elements (boxes.rs) ----
+
+fn proc_rects(c: char, w: i32, h: i32) -> Vec<RenderItem> {
+    let mut out = Vec::new();
+    let color = Rgba::new(1.0, 1.0, 1.0, 1.0);
+    assert!(crate::boxes::procedural_cell(c, 0, 0, w, h, color, &mut out));
+    out
+}
+
+fn rects_of(items: &[RenderItem]) -> Vec<(i32, i32, i32, i32)> {
+    items
+        .iter()
+        .map(|i| match i {
+            RenderItem::Rect { x, y, w, h, .. } => {
+                (*x as i32, *y as i32, *w as i32, *h as i32)
+            }
+            _ => panic!("non-rect item"),
+        })
+        .collect()
+}
+
+#[test]
+fn procedural_horizontal_line_spans_full_width() {
+    // ─ must reach both cell edges so adjacent cells connect.
+    let r = rects_of(&proc_rects('\u{2500}', 10, 19));
+    let min_x = r.iter().map(|v| v.0).min().unwrap();
+    let max_x = r.iter().map(|v| v.0 + v.2).max().unwrap();
+    assert_eq!((min_x, max_x), (0, 10), "line must span edge to edge: {r:?}");
+    // single light stroke: 1px thick, vertically centered
+    assert!(r.iter().all(|v| v.3 == 1), "light line is 1px: {r:?}");
+    assert!(r.iter().all(|v| v.1 >= 8 && v.1 <= 10), "centered: {r:?}");
+}
+
+#[test]
+fn procedural_corner_connects_to_edges() {
+    // ┌ : arm to the right edge and to the bottom edge.
+    let r = rects_of(&proc_rects('\u{250C}', 10, 19));
+    assert!(r.iter().any(|v| v.0 + v.2 == 10), "reaches right edge: {r:?}");
+    assert!(r.iter().any(|v| v.1 + v.3 == 19), "reaches bottom edge: {r:?}");
+    assert!(!r.iter().any(|v| v.0 == 0 && v.2 > 5), "no left arm: {r:?}");
+}
+
+#[test]
+fn procedural_full_block_covers_cell() {
+    let r = rects_of(&proc_rects('\u{2588}', 10, 19));
+    assert_eq!(r, vec![(0, 0, 10, 19)]);
+}
+
+#[test]
+fn procedural_shade_light_coverage() {
+    // ░ ≈ 25% of pixels, full-intensity color, seamless absolute phase.
+    let items = proc_rects('\u{2591}', 10, 19);
+    let covered: i32 = rects_of(&items).iter().map(|v| v.2 * v.3).sum();
+    let total = 10 * 19;
+    let pct = covered * 100 / total;
+    assert!((20..=30).contains(&pct), "░ coverage {pct}% (items {})", items.len());
+}
+
+#[test]
+fn procedural_double_line_has_gap() {
+    let r = rects_of(&proc_rects('\u{2550}', 10, 19));
+    assert_eq!(r.len(), 2, "═ is two strokes: {r:?}");
+    assert!(r.iter().all(|v| v.2 == 10), "full width: {r:?}");
+}
+
+#[test]
+fn procedural_coverage_set_matches_dispatch() {
+    // Every is_procedural char must be handled by procedural_cell, and
+    // uncovered variants (arcs, dashed, diagonals, mixed) must not be.
+    for c in ['\u{2500}', '\u{253C}', '\u{254B}', '\u{2550}', '\u{255D}', '\u{2574}',
+              '\u{2580}', '\u{2588}', '\u{2591}', '\u{2593}', '\u{259F}'] {
+        assert!(crate::boxes::is_procedural(c), "{c:?} should be procedural");
+        let mut out = Vec::new();
+        assert!(crate::boxes::procedural_cell(c, 0, 0, 10, 19, Rgba::new(1.0,1.0,1.0,1.0), &mut out));
+    }
+    for c in ['\u{256D}', '\u{2504}', '\u{2571}', '\u{2552}', '\u{2560}', '\u{257C}', 'A'] {
+        assert!(!crate::boxes::is_procedural(c), "{c:?} should fall back to font");
+    }
+}

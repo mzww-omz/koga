@@ -11,3 +11,7 @@ term = "xterm-256color"
 
 [scrolling]
 history = 10000
+
+[cursor]
+# Deterministic screenshots: no blink phase differences vs the reference.
+blinking = false

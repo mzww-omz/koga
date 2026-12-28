@@ -449,7 +449,6 @@ pub fn build_scene(
     for row_idx in 0..rows {
         let line = view_line(row_idx);
         let Some(row) = grid.line(line) else { continue };
-        let y = pad_y + row_idx as f32 * ch;
         // Match ranges on this line (empty when search is closed).
         let (mlo, mhi) = ranges_for(line);
         for col in 0..cols {
@@ -457,8 +456,8 @@ pub fn build_scene(
             if cell.is_wide_spacer() {
                 continue;
             }
-            let x = pad_x + col as f32 * cw;
-            let w = if cell.is_wide_char() { cw * 2.0 } else { cw };
+            let span = if cell.is_wide_char() { 2 } else { 1 };
+            let (x, y, w, h) = snap_cell(pad_x, pad_y, col, row_idx, span, cw, ch);
 
             // Background color (with inverse video swap).
             let mut bg = cell.bg;
@@ -473,7 +472,7 @@ pub fn build_scene(
                     x,
                     y,
                     w,
-                    h: ch,
+                    h,
                     color,
                 });
             }
@@ -486,7 +485,7 @@ pub fn build_scene(
                         x,
                         y,
                         w,
-                        h: ch,
+                        h,
                         color: cfg.selection_background,
                     });
                 }
@@ -501,7 +500,7 @@ pub fn build_scene(
                                 x,
                                 y,
                                 w,
-                                h: ch,
+                                h,
                                 color: if sv.current == Some(mlo + i) {
                                     current_color
                                 } else {
@@ -533,14 +532,13 @@ pub fn build_scene(
     for row_idx in 0..rows {
         let line = view_line(row_idx);
         let Some(row) = grid.line(line) else { continue };
-        let y = pad_y + row_idx as f32 * ch;
         for col in 0..cols {
             let cell = row.cell(col);
             if cell.is_wide_spacer() {
                 continue;
             }
-            let x = pad_x + col as f32 * cw;
-            let w = if cell.is_wide_char() { cw * 2.0 } else { cw };
+            let span = if cell.is_wide_char() { 2 } else { 1 };
+            let (x, y, w, h) = snap_cell(pad_x, pad_y, col, row_idx, span, cw, ch);
             let style = cell.flags.underline();
             if style != UnderlineStyle::None {
                 let color = if cell.flags.contains(Flags::UNDERLINE_COLOR) {
@@ -548,25 +546,29 @@ pub fn build_scene(
                 } else {
                     resolve_color(cell.fg, cfg, term, true)
                 };
-                push_underline(&mut scene, style, x, y, w, ch, color);
+                push_underline(&mut scene, style, x, y, w, h, color);
             }
             if cell.flags.contains(Flags::STRIKETHROUGH) {
                 let color = resolve_color(cell.fg, cfg, term, true);
-                let sy = y + ch * 0.55;
+                let sy = y + (h * 0.55).round();
                 scene.items.push(RenderItem::Rect {
                     x,
                     y: sy,
                     w,
-                    h: (ch * 0.06).max(1.0),
+                    h: (h * 0.06).round().max(1.0),
                     color,
                 });
             }
         }
     }
 
-    // Pass 4: cursor (only in the live view).
+    // Pass 4: cursor (only in the live view). Visibility is the
+    // conjunction of the cursor's own state (DECSCUSR hidden style) and
+    // DECTCEM mode 25 — both must allow it (verified against kitty and
+    // xterm: CSI ? 25 l hides the cursor visually).
     if view.scroll_offset == 0
         && term.cursor().visible
+        && term.modes.cursor_visible
         && (view.focused || cfg.cursor_style != CursorStyle::Hidden)
     {
         push_cursor(
@@ -899,18 +901,18 @@ fn push_tab_bar(
 
         if i > 0 {
             scene.items.push(RenderItem::Rect {
-                x,
-                y: h * 0.2,
+                x: x.round(),
+                y: (h * 0.2).round(),
                 w: 1.0,
-                h: h * 0.6,
+                h: (h * 0.6).round(),
                 color: Rgba::from_rgb(separator, 1.0),
             });
         }
         if tab.active {
             scene.items.push(RenderItem::Rect {
-                x,
+                x: x.round(),
                 y: 0.0,
-                w,
+                w: w.round(),
                 h,
                 color: Rgba::from_rgb(active_bg, 1.0),
             });
@@ -980,9 +982,9 @@ fn emit_ui_text(
         };
         if cached.page != u32::MAX && cached.width > 0 && cached.height > 0 {
             let (u0, v0, u1, v1) = cached.uv_rect();
-            let gx = pen + sg.x_offset + cached.bearing_x;
+            let gx = (pen + sg.x_offset + cached.bearing_x).round();
             let baseline_y = y_top + baseline;
-            let gy = baseline_y - (cached.bearing_y + cached.height as f32) - sg.y_offset;
+            let gy = (baseline_y - (cached.bearing_y + cached.height as f32) - sg.y_offset).round();
             let (w, h) = (cached.width as f32, cached.height as f32);
             if overlay {
                 scene.items.push(RenderItem::OverlayGlyph {
@@ -1014,6 +1016,44 @@ fn emit_ui_text(
         }
         pen += sg.x_advance;
     }
+}
+
+/// Resolve the foreground color for one cell, mirroring the run-path
+/// logic (inverse swap, selection foreground override, dim, bold uses
+/// bright colors). Used by the procedural box-drawing path.
+#[allow(clippy::too_many_arguments)]
+fn cell_fg_color(
+    cell: &koga_core::cell::Cell,
+    inverse: bool,
+    dim: bool,
+    bold: bool,
+    cfg: &RenderConfig,
+    term: &Terminal,
+    sel: Option<(koga_core::grid::Point, koga_core::grid::Point)>,
+    line: Line,
+    col: usize,
+) -> Rgba {
+    let mut fg_color = if inverse { cell.bg } else { cell.fg };
+    if let Some((start, end)) = sel {
+        let p = koga_core::grid::Point::new(line, col);
+        if p >= start && p <= end {
+            if let Some(sf) = cfg.selection_foreground {
+                fg_color = Color::Spec(sf);
+            }
+        }
+    }
+    let mut color = resolve_color(fg_color, cfg, term, true);
+    if dim {
+        color = color.with_alpha(color.a * cfg.dim_opacity);
+    }
+    if bold && cfg.bold_uses_bright_colors {
+        if let Color::Named(n) = fg_color {
+            if n < 8 {
+                color = resolve_color(Color::Named(n + 8), cfg, term, true);
+            }
+        }
+    }
+    color
 }
 
 /// Emit glyph quads for one row. Cells are grouped into runs of
@@ -1065,12 +1105,32 @@ fn build_row_glyphs(
                     v0: (p.y + 1) as f32,
                     u1: (p.x + 1 + p.w) as f32,
                     v1: (p.y + 1 + p.h) as f32,
-                    x: pad_x + col as f32 * cw + cg.offset_x,
-                    y: y + cg.offset_y,
+                    x: (pad_x + col as f32 * cw + cg.offset_x).round(),
+                    y: (y + cg.offset_y).round(),
                     w: cg.w,
                     h: cg.h,
                 });
                 col += if cell.is_wide_char() { 2 } else { 1 };
+                continue;
+            }
+        }
+        // Procedural box drawing / block elements: exact pixel geometry
+        // on the snapped cell grid (see boxes.rs). Font rendering of
+        // these glyphs is unhinted in koga and comes out dim and
+        // blurred compared to reference terminals.
+        if boxes::is_procedural(cell.c) && row.cluster_at(col).len() == 1 {
+            let span = if cell.is_wide_char() { 2usize } else { 1usize };
+            let x0 = (pad_x + col as f32 * cw).round() as i32;
+            let x1 = (pad_x + (col + span) as f32 * cw).round() as i32;
+            let y0 = y.round() as i32;
+            let y1 = (y + ch).round() as i32;
+            let bold = cell.flags.contains(Flags::BOLD);
+            let dim = cell.flags.contains(Flags::DIM);
+            let inverse = cell.flags.contains(Flags::INVERSE) || term.modes.reverse_video;
+            let color = cell_fg_color(cell, inverse, dim, bold, cfg, term, sel, line, col);
+            if boxes::procedural_cell(cell.c, x0, y0, x1 - x0, y1 - y0, color, &mut scene.items)
+            {
+                col += span;
                 continue;
             }
         }
@@ -1093,6 +1153,7 @@ fn build_row_glyphs(
             // the outer loop; end the mono run here.
             if koga_text::is_emoji_presentation(c.c)
                 || row.cluster_at(run_end).contains(&'\u{FE0F}')
+                || boxes::is_procedural(c.c)
             {
                 break;
             }
@@ -1229,6 +1290,30 @@ fn x_of(col: usize, pad_x: f32, cw: f32) -> f32 {
     pad_x + col as f32 * cw
 }
 
+/// Cell rectangle snapped to whole pixels. Edges are rounded (not the
+/// origin plus a rounded size) so adjacent cells share exact
+/// boundaries — no seams or overlaps even with fractional cell metrics
+/// or MSAA — and glyph quads sampled from the atlas with LINEAR
+/// filtering stay crisp instead of being bilinearly resampled at
+/// fractional offsets (which softened every glyph: coverage peaks never
+/// reached full intensity and ink spread into neighboring pixels; found
+/// by screenshot diff against kitty, which draws at integer positions).
+fn snap_cell(
+    pad_x: f32,
+    pad_y: f32,
+    col: usize,
+    row: usize,
+    span: usize,
+    cw: f32,
+    ch: f32,
+) -> (f32, f32, f32, f32) {
+    let x0 = (pad_x + col as f32 * cw).round();
+    let x1 = (pad_x + (col + span) as f32 * cw).round();
+    let y0 = (pad_y + row as f32 * ch).round();
+    let y1 = (pad_y + (row + 1) as f32 * ch).round();
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
 /// Emit one glyph quad. Position: cell-snapped x + shaping offset +
 /// bearing; y from baseline and fontdue's ymin semantics (ymin is the
 /// bitmap bottom relative to baseline, positive up).
@@ -1247,12 +1332,16 @@ fn emit_glyph(
 ) {
     let (u0, v0, u1, v1) = cached.uv_rect();
     // Horizontal: snap to the cell, apply shaping offset and bearing.
-    let x = cell_x + sg.x_offset + cached.bearing_x;
+    // The quad origin is rounded to whole pixels: at fractional origins
+    // the backends' LINEAR atlas sampling bilinearly resamples the
+    // glyph, softening every glyph (coverage peaks never reach full
+    // intensity). Verified by screenshot diff against kitty.
+    let x = (cell_x + sg.x_offset + cached.bearing_x).round();
     // Vertical: fontdue ymin = distance from baseline to bitmap bottom
     // (positive up). Bitmap top in screen coords (y down):
     //   top = baseline_y - (ymin + height)
     let baseline_y = cell_y + baseline;
-    let y = baseline_y - (cached.bearing_y + cached.height as f32) - sg.y_offset;
+    let y = (baseline_y - (cached.bearing_y + cached.height as f32) - sg.y_offset).round();
     // Width: glyph bitmap width; for multi-cell ligatures the bitmap
     // already spans the full ligature, so no scaling is needed.
     let w = cached.width as f32;
@@ -1285,8 +1374,10 @@ fn push_underline(
     ch: f32,
     color: Rgba,
 ) {
-    let thickness = (ch * 0.06).max(1.0);
-    let uy = y + ch * 0.92;
+    // `ch` here is the snapped cell height; round derived offsets so
+    // decoration rects land on whole pixels.
+    let thickness = (ch * 0.06).round().max(1.0);
+    let uy = y + (ch * 0.92).round();
     match style {
         UnderlineStyle::None => {}
         UnderlineStyle::Single => {
@@ -1315,14 +1406,14 @@ fn push_underline(
             });
         }
         UnderlineStyle::Dashed => {
-            let dash = w / 4.0;
+            let dash = (w / 4.0).round().max(1.0);
             let mut cx = x;
             while cx < x + w {
                 let dw = dash.min(x + w - cx);
                 scene.items.push(RenderItem::Rect {
                     x: cx,
                     y: uy,
-                    w: dw * 0.6,
+                    w: (dw * 0.6).round().max(1.0),
                     h: thickness,
                     color,
                 });
@@ -1330,7 +1421,8 @@ fn push_underline(
             }
         }
         UnderlineStyle::Dotted => {
-            let dot = thickness * 1.5;
+            let dot = (thickness * 1.5).round().max(1.0);
+            let step = (dot * 2.5).round().max(1.0);
             let mut cx = x;
             while cx < x + w {
                 scene.items.push(RenderItem::Rect {
@@ -1340,18 +1432,18 @@ fn push_underline(
                     h: thickness,
                     color,
                 });
-                cx += dot * 2.5;
+                cx += step;
             }
         }
         UnderlineStyle::Curly => {
             // Approximate a wave with short alternating rects.
-            let seg = (w / 8.0).max(2.0);
-            let amp = thickness * 1.5;
+            let seg = (w / 8.0).round().max(2.0);
+            let amp = (thickness * 1.5).round().max(1.0);
             let mut cx = x;
             let mut up = true;
             while cx < x + w {
                 let sw = seg.min(x + w - cx);
-                let oy = if up { -amp } else { amp * 0.5 };
+                let oy = if up { -amp } else { (amp * 0.5).round() };
                 scene.items.push(RenderItem::Rect {
                     x: cx,
                     y: uy + oy,
@@ -1398,17 +1490,16 @@ fn push_cursor(
     if row >= term.rows() || col >= term.cols() {
         return;
     }
-    let x = pad_x + col as f32 * cw;
-    let y = pad_y + row as f32 * ch;
     // Wide char under cursor occupies two cells.
-    let w = {
+    let span = {
         let row_ref = term.grid().screen_line(Line(row as isize));
         if row_ref.cell(col).is_wide_char() {
-            cw * 2.0
+            2
         } else {
-            cw
+            1
         }
     };
+    let (x, y, w, h) = snap_cell(pad_x, pad_y, col, row, span, cw, ch);
     let color = Rgba::from_rgb(term.colors.cursor(), 1.0);
     match style.shape() {
         CursorStyle::Block | CursorStyle::BlinkingBlock => {
@@ -1417,12 +1508,12 @@ fn push_cursor(
                     x,
                     y,
                     w,
-                    h: ch,
+                    h,
                     color,
                 });
             } else {
                 // Hollow: outline only.
-                let t = 1.5;
+                let t = 2.0;
                 scene.items.push(RenderItem::Rect {
                     x,
                     y,
@@ -1432,7 +1523,7 @@ fn push_cursor(
                 });
                 scene.items.push(RenderItem::Rect {
                     x,
-                    y: y + ch - t,
+                    y: y + h - t,
                     w,
                     h: t,
                     color,
@@ -1441,14 +1532,14 @@ fn push_cursor(
                     x,
                     y,
                     w: t,
-                    h: ch,
+                    h,
                     color,
                 });
                 scene.items.push(RenderItem::Rect {
                     x: x + w - t,
                     y,
                     w: t,
-                    h: ch,
+                    h,
                     color,
                 });
             }
@@ -1456,7 +1547,7 @@ fn push_cursor(
         CursorStyle::Underline | CursorStyle::BlinkingUnderline => {
             scene.items.push(RenderItem::Rect {
                 x,
-                y: y + ch - 2.0,
+                y: y + h - 2.0,
                 w,
                 h: 2.0,
                 color,
@@ -1467,7 +1558,7 @@ fn push_cursor(
                 x,
                 y,
                 w: 2.0,
-                h: ch,
+                h,
                 color,
             });
         }
@@ -1521,8 +1612,8 @@ fn push_ime(
         if let Some(cached) = fs.rasterize(face, gid) {
             if cached.width > 0 && cached.height > 0 && cached.page != u32::MAX {
                 let (u0, v0, u1, v1) = cached.uv_rect();
-                let gx = cx + cached.bearing_x;
-                let gy = y + m.baseline - (cached.bearing_y + cached.height as f32);
+                let gx = (cx + cached.bearing_x).round();
+                let gy = (y + m.baseline - (cached.bearing_y + cached.height as f32)).round();
                 scene.items.push(RenderItem::Glyph {
                     page: cached.page,
                     u0,
@@ -1600,6 +1691,8 @@ pub fn push_glyph_verts(
         out.extend_from_slice(&[vx, vy, tu, tv, r, g, b, a]);
     }
 }
+
+mod boxes;
 
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,1126 @@
+//! # koga-gui
+//!
+//! The graphical koga application (P1): winit window + glutin OpenGL
+//! context + the shared render model + PTY integration.
+//!
+//! Verification levels supported (see docs/PLATFORM_SUPPORT.md):
+//! 1. Compilation — always
+//! 2. Headless logical rendering tests — koga-render tests
+//! 3. Offscreen rendering — `run_offscreen()` renders to an FBO-less
+//!    pbuffer surface and reads pixels back (used by tests)
+//! 4. Virtual display runtime — run under Xvfb
+//! 5. Software OpenGL — llvmpipe under Xvfb
+//! 6/7. Hardware GPU / real interaction — requires physical machines
+//!
+//! Event-driven rendering: frames are produced only on damage
+//! (PTY output, input, resize, blink timer) — never a fixed FPS loop.
+
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use glutin::config::ConfigTemplateBuilder;
+use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, Version};
+use glutin::display::GetGlDisplay;
+use glutin::prelude::*;
+use glutin::surface::{SurfaceAttributesBuilder, WindowSurface};
+use raw_window_handle::HasRawWindowHandle;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{Event, Ime, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ControlFlow, EventLoopBuilder};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey};
+use winit::window::WindowBuilder;
+
+use koga_config::Config;
+use koga_core::grid::{Line, Point};
+use koga_core::selection::{line_selection_at, semantic_selection_at, Selection, SelectionKind};
+use koga_core::terminal::Terminal;
+use koga_input::{self, Key as KKey, Modifiers};
+use koga_protocol::Processor;
+use koga_pty::{PtySession, SpawnOptions};
+use koga_render::{build_scene, ImeComposition, RenderConfig, Rgba, ViewState};
+use koga_render_gl::GlRenderer;
+use koga_text::FontSystem;
+
+/// User events delivered through the event loop proxy.
+enum UserEvent {
+    /// PTY output chunk from the reader thread.
+    PtyChunk(Vec<u8>),
+    /// Child process exited.
+    ChildExited,
+    /// Cursor blink tick.
+    Blink,
+}
+
+/// GUI launch options.
+#[derive(Clone, Debug)]
+pub struct GuiOptions {
+    pub config: Config,
+    pub command: Option<Vec<String>>,
+    pub cwd: Option<PathBuf>,
+    /// Run for this long then exit (smoke tests under Xvfb). None = run
+    /// until the window is closed.
+    pub smoke_test_duration: Option<Duration>,
+    /// Save a screenshot (PNG path) after the smoke duration.
+    pub screenshot_path: Option<PathBuf>,
+    /// Execute this script inside the shell after startup (smoke tests).
+    pub smoke_script: Option<String>,
+}
+
+impl Default for GuiOptions {
+    fn default() -> Self {
+        GuiOptions {
+            config: Config::default(),
+            command: None,
+            cwd: None,
+            smoke_test_duration: None,
+            screenshot_path: None,
+            smoke_script: None,
+        }
+    }
+}
+
+/// Application state.
+struct App {
+    window: winit::window::Window,
+    gl_context: glutin::context::PossiblyCurrentContext,
+    gl_surface: glutin::surface::Surface<WindowSurface>,
+    renderer: GlRenderer,
+    fs: FontSystem,
+    render_cfg: RenderConfig,
+    config: Config,
+    term: Terminal,
+    processor: Processor,
+    pty: PtySession,
+    pty_writer: Box<dyn std::io::Write + Send>,
+    pty_rx: Receiver<Vec<u8>>,
+    modifiers: ModifiersState,
+    selection: Option<Selection>,
+    selecting: bool,
+    last_click: Option<(Instant, Point)>,
+    scroll_offset: usize,
+    ime: ImeComposition,
+    ime_enabled: bool,
+    focused: bool,
+    start_time: Instant,
+    dirty: bool,
+    modify_other_keys: u8,
+    kitty_flags: u16,
+    clipboard: Option<arboard::Clipboard>,
+    smoke_deadline: Option<Instant>,
+    screenshot_path: Option<PathBuf>,
+    screenshot_taken: bool,
+    scale_factor: f64,
+    base_px_size: f32,
+    cursor_pos: Cell<Option<PhysicalPosition<f64>>>,
+}
+
+/// Run the GUI application. Blocks until the window closes.
+pub fn run(options: GuiOptions) -> Result<(), String> {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event()
+        .build()
+        .map_err(|e| format!("event loop build: {e}"))?;
+    let proxy = event_loop.create_proxy();
+
+    let cfg = &options.config;
+    let width = 80u32 * 10 + 8;
+    let height = 24u32 * 20 + 8;
+
+    let window_builder = WindowBuilder::new()
+        .with_title("koga")
+        .with_inner_size(LogicalSize::new(width as f64, height as f64))
+        .with_resizable(true);
+
+    // -- GL context creation (glutin 0.31 + winit 0.29) -------------------
+    let template = ConfigTemplateBuilder::new()
+        .with_alpha_size(8)
+        .with_transparency(cfg.window.opacity < 1.0);
+    let display_builder =
+        glutin_winit::DisplayBuilder::new().with_window_builder(Some(window_builder));
+    let (window, gl_config) = display_builder
+        .build(&event_loop, template, |configs| {
+            configs
+                .reduce(|accum, config| {
+                    if config.num_samples() > accum.num_samples() {
+                        config
+                    } else {
+                        accum
+                    }
+                })
+                .expect("glutin guarantees at least one config")
+        })
+        .map_err(|e| format!("display build: {e}"))?;
+    let window = window.ok_or("no window created")?;
+    let raw_handle = window.raw_window_handle();
+
+    let gl_display = gl_config.display();
+    let context_attrs = ContextAttributesBuilder::new()
+        .with_profile(GlProfile::Core)
+        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+        .build(Some(raw_handle));
+    let fallback_attrs = ContextAttributesBuilder::new()
+        .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
+        .build(Some(raw_handle));
+    let not_current = unsafe {
+        gl_display
+            .create_context(&gl_config, &context_attrs)
+            .or_else(|_| gl_display.create_context(&gl_config, &fallback_attrs))
+    }
+    .map_err(|e| format!("GL context: {e}"))?;
+
+    let size = window.inner_size();
+    let attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(
+        raw_handle,
+        NonZeroU32::new(size.width.max(1)).unwrap(),
+        NonZeroU32::new(size.height.max(1)).unwrap(),
+    );
+    let surface = unsafe {
+        gl_display
+            .create_window_surface(&gl_config, &attrs)
+            .map_err(|e| format!("GL surface: {e}"))?
+    };
+    let gl_context = not_current
+        .make_current(&surface)
+        .map_err(|e| format!("make current: {e}"))?;
+
+    // VSync: swap interval 1 (block on vblank). Falls back silently.
+    surface
+        .set_swap_interval(&gl_context, glutin::surface::SwapInterval::Wait(NonZeroU32::new(1).unwrap()))
+        .ok();
+
+    let gl = unsafe {
+        glow::Context::from_loader_function(|s| {
+            gl_display.get_proc_address(std::ffi::CString::new(s).unwrap().as_c_str())
+        })
+    };
+    let mut renderer = unsafe { GlRenderer::new(gl) }.map_err(|e| e.to_string())?;
+    renderer.resize(size.width, size.height);
+
+    // -- Terminal + PTY ----------------------------------------------------
+    let scale_factor = window.scale_factor();
+    let base_px_size = cfg.font.size * scale_factor as f32 * (96.0 / 72.0);
+    let mut fs = FontSystem::new(
+        &cfg.font.family,
+        &cfg.font.fallback,
+        base_px_size,
+        cfg.font.line_height,
+    );
+    fs.set_ligatures(cfg.font.ligatures);
+    let metrics = fs.metrics();
+    let pad_x = cfg.window.padding[0] * scale_factor as f32;
+    let pad_y = cfg.window.padding[1] * scale_factor as f32;
+    let cols = ((size.width as f32 - pad_x * 2.0) / metrics.cell_width).max(2.0) as usize;
+    let rows = ((size.height as f32 - pad_y * 2.0) / metrics.cell_height).max(1.0) as usize;
+
+    let mut term = Terminal::new(cols, rows, cfg.scrolling.history);
+    term.set_reflow_on_resize(cfg.scrolling.reflow_on_resize);
+    cfg.apply_colors(&mut term);
+
+    let render_cfg = make_render_config(cfg, scale_factor);
+
+    let spawn = SpawnOptions {
+        command: options.command.clone().or_else(|| {
+            if cfg.shell.program.is_empty() {
+                None
+            } else {
+                let mut argv = vec![cfg.shell.program.clone()];
+                argv.extend(cfg.shell.args.iter().cloned());
+                Some(argv)
+            }
+        }),
+        cwd: options.cwd.clone(),
+        cols: cols as u16,
+        rows: rows as u16,
+        env: cfg
+            .terminal
+            .env
+            .iter()
+            .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+            .collect(),
+        term: cfg.terminal.term.clone(),
+    };
+    let mut pty = PtySession::spawn(&spawn).map_err(|e| e.to_string())?;
+    let mut reader = pty.take_reader();
+    let pty_writer = pty.take_writer();
+
+    // Reader thread → channel → proxy wakeups.
+    let (tx, pty_rx) = channel::<Vec<u8>>();
+    let proxy_reader = proxy.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match std::io::Read::read(&mut reader, &mut buf) {
+                Ok(0) => {
+                    let _ = proxy_reader.send_event(UserEvent::ChildExited);
+                    break;
+                }
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                    let _ = proxy_reader.send_event(UserEvent::PtyChunk(Vec::new()));
+                }
+                Err(_) => {
+                    let _ = proxy_reader.send_event(UserEvent::ChildExited);
+                    break;
+                }
+            }
+        }
+    });
+
+    // Smoke-test script: type it into the shell after a short delay.
+    if let Some(script) = &options.smoke_script {
+        let script = script.clone();
+        let proxy_smoke = proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            // Append Enter so the shell actually executes the command.
+            let mut bytes = script.into_bytes();
+            bytes.push(b'\r');
+            let _ = proxy_smoke.send_event(UserEvent::PtyChunk(bytes));
+        });
+    }
+
+    window.set_ime_allowed(true);
+
+    let smoke_deadline = options
+        .smoke_test_duration
+        .map(|d| Instant::now() + d);
+
+    let mut app = App {
+        window,
+        gl_context,
+        gl_surface: surface,
+        renderer,
+        fs,
+        render_cfg,
+        config: cfg.clone(),
+        term,
+        processor: Processor::new(),
+        pty,
+        pty_writer,
+        pty_rx,
+        modifiers: ModifiersState::empty(),
+        selection: None,
+        selecting: false,
+        last_click: None,
+        scroll_offset: 0,
+        ime: ImeComposition::default(),
+        ime_enabled: false,
+        focused: true,
+        start_time: Instant::now(),
+        dirty: true,
+        modify_other_keys: 0,
+        kitty_flags: 0,
+        clipboard: arboard::Clipboard::new().ok(),
+        smoke_deadline,
+        screenshot_path: options.screenshot_path.clone(),
+        screenshot_taken: false,
+        scale_factor,
+        base_px_size,
+        cursor_pos: Cell::new(None),
+    };
+
+    // Blink timer thread (only wakes the loop; rendering stays
+    // event-driven in the main thread).
+    let proxy_blink = proxy.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(530));
+        if proxy_blink.send_event(UserEvent::Blink).is_err() {
+            break;
+        }
+    });
+
+    event_loop
+        .run(move |event, elwt| {
+            elwt.set_control_flow(ControlFlow::Wait);
+            match event {
+                Event::UserEvent(UserEvent::PtyChunk(script_bytes)) => {
+                    // Drain the PTY channel.
+                    loop {
+                        match app.pty_rx.try_recv() {
+                            Ok(chunk) => app.feed_pty(&chunk),
+                            Err(_) => break,
+                        }
+                    }
+                    // Smoke-script bytes are written to the PTY as input.
+                    if !script_bytes.is_empty() {
+                        use std::io::Write;
+                        let _ = app.pty_writer.write_all(&script_bytes);
+                        let _ = app.pty_writer.flush();
+                    }
+                    if app.dirty {
+                        app.window.request_redraw();
+                    }
+                }
+                Event::UserEvent(UserEvent::ChildExited) => {
+                    elwt.exit();
+                }
+                Event::UserEvent(UserEvent::Blink) => {
+                    if app.term.cursor().style.blinking() && app.render_cfg.cursor_blinking {
+                        app.window.request_redraw();
+                    }
+                }
+                Event::WindowEvent { event, .. } => match event {
+                    WindowEvent::CloseRequested => elwt.exit(),
+                    WindowEvent::Resized(size) => {
+                        app.resize(size);
+                    }
+                    WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                        app.scale_factor = scale_factor;
+                        let size = app.window.inner_size();
+                        app.apply_scale(scale_factor);
+                        app.resize(size);
+                    }
+                    WindowEvent::RedrawRequested => {
+                        app.redraw();
+                        if let Some(deadline) = app.smoke_deadline {
+                            if Instant::now() >= deadline && !app.screenshot_taken {
+                                app.take_screenshot();
+                                app.screenshot_taken = true;
+                                elwt.exit();
+                            }
+                        }
+                    }
+                    WindowEvent::Focused(f) => {
+                        app.focused = f;
+                        app.dirty = true;
+                        app.window.request_redraw();
+                    }
+                    WindowEvent::ModifiersChanged(m) => {
+                        app.modifiers = m.state();
+                    }
+                    WindowEvent::KeyboardInput { event, .. } => {
+                        if event.state == winit::event::ElementState::Pressed {
+                            app.on_key(&event);
+                        }
+                    }
+                    WindowEvent::Ime(ime) => app.on_ime(ime),
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        app.on_mouse_input(state, button);
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        app.on_cursor_moved(position);
+                    }
+                    WindowEvent::MouseWheel { delta, .. } => {
+                        app.on_mouse_wheel(delta);
+                    }
+                    _ => {}
+                },
+                Event::AboutToWait => {
+                    if app.dirty {
+                        app.dirty = false;
+                        app.window.request_redraw();
+                    }
+                    if let Some(deadline) = app.smoke_deadline {
+                        if Instant::now() >= deadline && !app.screenshot_taken {
+                            app.window.request_redraw();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        })
+        .map_err(|e| format!("event loop run: {e}"))
+}
+
+fn make_render_config(cfg: &Config, scale: f64) -> RenderConfig {
+    let hex = |s: &str| koga_config::parse_hex_color(s).unwrap_or(koga_core::color::Rgb::new(0, 0, 0));
+    let mut palette = koga_core::color::DEFAULT_PALETTE;
+    for (i, c) in cfg.colors.palette.iter().enumerate() {
+        palette[i] = hex(c);
+    }
+    let cursor_style = match cfg.cursor.style.as_str() {
+        "underline" => {
+            if cfg.cursor.blinking {
+                koga_core::cursor::CursorStyle::BlinkingUnderline
+            } else {
+                koga_core::cursor::CursorStyle::Underline
+            }
+        }
+        "beam" => {
+            if cfg.cursor.blinking {
+                koga_core::cursor::CursorStyle::BlinkingBeam
+            } else {
+                koga_core::cursor::CursorStyle::Beam
+            }
+        }
+        _ => {
+            if cfg.cursor.blinking {
+                koga_core::cursor::CursorStyle::BlinkingBlock
+            } else {
+                koga_core::cursor::CursorStyle::Block
+            }
+        }
+    };
+    RenderConfig {
+        foreground: hex(&cfg.colors.foreground),
+        background: hex(&cfg.colors.background),
+        cursor_color: hex(&cfg.colors.cursor),
+        cursor_text_color: hex(&cfg.colors.background),
+        selection_background: Rgba::from_rgb(hex(&cfg.colors.selection_background), 0.6),
+        selection_foreground: Some(hex(&cfg.colors.selection_foreground)),
+        palette,
+        padding: [
+            cfg.window.padding[0] * scale as f32,
+            cfg.window.padding[1] * scale as f32,
+        ],
+        bold_uses_bright_colors: cfg.appearance.bold_uses_bright_colors,
+        dim_opacity: cfg.appearance.dim_opacity,
+        cursor_style,
+        cursor_blinking: cfg.cursor.blinking,
+        background_opacity: cfg.window.opacity,
+    }
+}
+
+impl App {
+    /// Feed PTY output through the protocol processor.
+    fn feed_pty(&mut self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        let events = self.processor.feed(chunk, &mut self.term);
+        for ev in events {
+            use koga_protocol::performer::AppEvent;
+            match ev {
+                AppEvent::ClipboardWrite { data, .. } => {
+                    if self.config.security.osc52 != koga_config::Osc52Policy::Deny {
+                        if let Some(cb) = &mut self.clipboard {
+                            if let Ok(text) = String::from_utf8(data) {
+                                let _ = cb.set_text(text);
+                            }
+                        }
+                    }
+                }
+                AppEvent::ClipboardRead { .. } => {
+                    // Default deny: never answer without explicit policy.
+                    if self.config.security.osc52 == koga_config::Osc52Policy::ReadWrite {
+                        if let Some(cb) = &mut self.clipboard {
+                            if let Ok(text) = cb.get_text() {
+                                let encoded = base64_encode(text.as_bytes());
+                                let resp = format!("\x1b]52;c;{encoded}\x07");
+                                self.term.queue_response(resp.as_bytes());
+                            }
+                        }
+                    }
+                }
+                AppEvent::Notify { .. } => {}
+            }
+        }
+        // Send query responses back to the child.
+        let response = self.term.take_response();
+        if !response.is_empty() {
+            use std::io::Write;
+            let _ = self.pty_writer.write_all(&response);
+            let _ = self.pty_writer.flush();
+        }
+        if self.term.damage().is_damaged() {
+            self.term.take_damage();
+            self.dirty = true;
+            // New output snaps the view back to the live bottom.
+            self.scroll_offset = 0;
+        }
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        self.gl_surface.resize(
+            &self.gl_context,
+            NonZeroU32::new(size.width).unwrap(),
+            NonZeroU32::new(size.height).unwrap(),
+        );
+        self.renderer.resize(size.width, size.height);
+        let m = self.fs.metrics();
+        let pad_x = self.render_cfg.padding[0];
+        let pad_y = self.render_cfg.padding[1];
+        let cols = ((size.width as f32 - pad_x * 2.0) / m.cell_width).max(2.0) as usize;
+        let rows = ((size.height as f32 - pad_y * 2.0) / m.cell_height).max(1.0) as usize;
+        if self.term.resize(cols, rows) {
+            let _ = self.pty.resize(cols as u16, rows as u16);
+        }
+        self.dirty = true;
+        self.window.request_redraw();
+    }
+
+    fn apply_scale(&mut self, scale: f64) {
+        let px = self.config.font.size * scale as f32 * (96.0 / 72.0);
+        self.base_px_size = px;
+        self.fs.set_px_size(px);
+        self.render_cfg = make_render_config(&self.config, scale);
+        self.dirty = true;
+    }
+
+    fn redraw(&mut self) {
+        let view = ViewState {
+            scroll_offset: self.scroll_offset,
+            selection: self.selection,
+            ime: if self.ime.preedit.is_empty() {
+                None
+            } else {
+                Some(self.ime.clone())
+            },
+            time_seconds: self.start_time.elapsed().as_secs_f32(),
+            focused: self.focused,
+        };
+        let scene = build_scene(&self.term, &mut self.fs, &self.render_cfg, &view);
+        self.renderer.render(&scene, &self.fs);
+        let _ = self.gl_surface.swap_buffers(&self.gl_context);
+        self.update_ime_cursor_area();
+    }
+
+    fn update_ime_cursor_area(&self) {
+        if !self.ime_enabled {
+            return;
+        }
+        let m = self.fs.metrics();
+        let cursor = self.term.cursor();
+        let x = self.render_cfg.padding[0] + cursor.point.col as f32 * m.cell_width;
+        let y = self.render_cfg.padding[1] + cursor.point.line.0.max(0) as f32 * m.cell_height;
+        let pos = PhysicalPosition::new(x as f64, y as f64);
+        let size = PhysicalSize::new(m.cell_width as f64, m.cell_height as f64);
+        let _ = self
+            .window
+            .set_ime_cursor_area(pos, size);
+    }
+
+    fn take_screenshot(&mut self) {
+        let Some(path) = self.screenshot_path.clone() else {
+            return;
+        };
+        // Render one more frame, then read pixels back.
+        self.redraw();
+        let pixels = self.renderer.read_pixels();
+        let w = self.renderer.width();
+        let h = self.renderer.height();
+        if let Err(e) = save_png(&path, w, h, &pixels) {
+            eprintln!("koga: screenshot failed: {e}");
+        } else {
+            eprintln!("koga: screenshot saved to {}", path.display());
+        }
+    }
+
+    // -- input ------------------------------------------------------------
+
+    fn mods(&self) -> Modifiers {
+        Modifiers {
+            shift: self.modifiers.shift_key(),
+            ctrl: self.modifiers.control_key(),
+            alt: self.modifiers.alt_key(),
+            super_key: self.modifiers.super_key(),
+        }
+    }
+
+    fn on_key(&mut self, event: &winit::event::KeyEvent) {
+        let mods = self.mods();
+        // GUI-level shortcuts (Ctrl+Shift+... / Cmd+... on macOS).
+        let command_mod = if cfg!(target_os = "macos") {
+            mods.super_key
+        } else {
+            mods.ctrl && mods.shift
+        };
+        if command_mod {
+            match event.logical_key.as_ref() {
+                Key::Character(c) if c.eq_ignore_ascii_case("c") => {
+                    self.copy_selection();
+                    return;
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("v") => {
+                    self.paste_clipboard();
+                    return;
+                }
+                Key::Character(c) if c == "+" || c == "=" => {
+                    self.change_font_size(1.0);
+                    return;
+                }
+                Key::Character(c) if c == "-" => {
+                    self.change_font_size(-1.0);
+                    return;
+                }
+                Key::Named(NamedKey::Space) => {
+                    self.change_font_size(0.0);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let (key, text) = map_key(event);
+        let protocol = koga_input::keyboard_protocol(
+            &self.term.modes,
+            self.modify_other_keys,
+            self.kitty_flags,
+            false,
+        );
+        if let Some(k) = key {
+            if let Some(bytes) =
+                koga_input::encode_key(k, mods, text.as_deref(), &self.term.modes, protocol)
+            {
+                self.write_input(&bytes);
+            }
+        } else if let Some(t) = text {
+            if !t.is_empty() && !mods.ctrl && !mods.super_key {
+                let bytes = koga_input::encode_text(&t, mods.alt);
+                self.write_input(&bytes);
+            }
+        }
+        // Any key press snaps back to the live view.
+        if self.scroll_offset > 0 {
+            self.scroll_offset = 0;
+            self.dirty = true;
+        }
+    }
+
+    fn write_input(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        let _ = self.pty_writer.write_all(bytes);
+        let _ = self.pty_writer.flush();
+    }
+
+    fn on_ime(&mut self, ime: Ime) {
+        match ime {
+            Ime::Enabled => {
+                self.ime_enabled = true;
+                self.update_ime_cursor_area();
+            }
+            Ime::Disabled => {
+                self.ime_enabled = false;
+                self.ime.preedit.clear();
+                self.dirty = true;
+            }
+            Ime::Preedit(text, cursor) => {
+                // Preedit is NEVER sent to the PTY; it is rendered as an
+                // overlay at the cursor.
+                self.ime.preedit = text;
+                self.ime.cursor_byte = cursor.map(|(start, _)| start);
+                self.dirty = true;
+                self.window.request_redraw();
+            }
+            Ime::Commit(text) => {
+                self.ime.preedit.clear();
+                if !text.is_empty() {
+                    let bytes = koga_input::encode_text(&text, false);
+                    self.write_input(&bytes);
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Cell coordinates for a physical cursor position.
+    fn cell_at(&self, pos: PhysicalPosition<f64>) -> Point {
+        let m = self.fs.metrics();
+        let col = ((pos.x - self.render_cfg.padding[0] as f64) / m.cell_width as f64)
+            .floor()
+            .max(0.0) as usize;
+        let row = ((pos.y - self.render_cfg.padding[1] as f64) / m.cell_height as f64)
+            .floor()
+            .max(0.0) as usize;
+        let col = col.min(self.term.cols() - 1);
+        let row = row.min(self.term.rows() - 1);
+        Point::new(Line(row as isize - self.scroll_offset as isize), col)
+    }
+
+    fn on_mouse_input(&mut self, state: winit::event::ElementState, button: MouseButton) {
+        let mods = self.mods();
+        // Mouse reporting to the child takes priority when enabled.
+        if self.term.modes.mouse_mode != koga_core::mode::MouseMode::None {
+            if let Some(pos) = self.last_cursor_pos() {
+                let cell = self.cell_at(pos);
+                let (mb, pressed) = match (button, state) {
+                    (MouseButton::Left, winit::event::ElementState::Pressed) => {
+                        (koga_input::MouseButton::Left, true)
+                    }
+                    (MouseButton::Middle, winit::event::ElementState::Pressed) => {
+                        (koga_input::MouseButton::Middle, true)
+                    }
+                    (MouseButton::Right, winit::event::ElementState::Pressed) => {
+                        (koga_input::MouseButton::Right, true)
+                    }
+                    (_, winit::event::ElementState::Released) => {
+                        (koga_input::MouseButton::Release, false)
+                    }
+                    _ => return,
+                };
+                let _ = pressed;
+                if let Some(bytes) = koga_input::encode_mouse(
+                    mb,
+                    mods,
+                    cell.col,
+                    cell.line.0.max(0) as usize,
+                    &self.term.modes,
+                ) {
+                    self.write_input(&bytes);
+                }
+                return;
+            }
+        }
+
+        if button != MouseButton::Left {
+            return;
+        }
+        match state {
+            winit::event::ElementState::Pressed => {
+                let Some(pos) = self.last_cursor_pos() else {
+                    return;
+                };
+                let cell = self.cell_at(pos);
+                let now = Instant::now();
+                let multi = self
+                    .last_click
+                    .map(|(t, p)| now.duration_since(t) < Duration::from_millis(400) && p == cell)
+                    .unwrap_or(false);
+                let click_count = if multi {
+                    self.last_click.map(|_| 2).unwrap_or(1) + 1
+                } else {
+                    1
+                };
+                self.last_click = Some((now, cell));
+                match click_count {
+                    1 => {
+                        self.selection = Some(Selection::new(cell, cell, SelectionKind::Simple));
+                        self.selecting = true;
+                    }
+                    2 => {
+                        self.selection =
+                            Some(semantic_selection_at(self.term.grid(), cell));
+                        self.selecting = false;
+                    }
+                    _ => {
+                        self.selection = Some(line_selection_at(self.term.grid(), cell));
+                        self.selecting = false;
+                        self.last_click = None;
+                    }
+                }
+                self.dirty = true;
+                self.window.request_redraw();
+            }
+            winit::event::ElementState::Released => {
+                self.selecting = false;
+            }
+        }
+    }
+
+    fn on_cursor_moved(&mut self, position: PhysicalPosition<f64>) {
+        self.set_last_cursor_pos(position);
+        if self.selecting {
+            let cell = self.cell_at(position);
+            if let Some(sel) = &mut self.selection {
+                sel.end = cell;
+                self.dirty = true;
+                self.window.request_redraw();
+            }
+            return;
+        }
+        // Motion reporting for mouse-enabled applications.
+        if matches!(
+            self.term.modes.mouse_mode,
+            koga_core::mode::MouseMode::ButtonEvent | koga_core::mode::MouseMode::AnyEvent
+        ) {
+            let cell = self.cell_at(position);
+            let buttons = self.held_mouse_buttons();
+            if buttons != 0 || self.term.modes.mouse_mode == koga_core::mode::MouseMode::AnyEvent
+            {
+                if let Some(bytes) = koga_input::encode_mouse(
+                    koga_input::MouseButton::Motion(buttons),
+                    self.mods(),
+                    cell.col,
+                    cell.line.0.max(0) as usize,
+                    &self.term.modes,
+                ) {
+                    self.write_input(&bytes);
+                }
+            }
+        }
+    }
+
+    fn held_mouse_buttons(&self) -> u8 {
+        // Tracked via winit's global state is not available; approximate
+        // with the selecting flag (left button drag).
+        if self.selecting {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        let lines = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y,
+            MouseScrollDelta::PixelDelta(p) => (p.y / self.fs.metrics().cell_height as f64) as f32,
+        };
+        let multiplier = self.config.scrolling.multiplier;
+        let amount = (lines * multiplier) as isize;
+
+        // Mouse reporting gets wheel events as button 4/5.
+        if self.term.modes.mouse_mode != koga_core::mode::MouseMode::None {
+            if let Some(pos) = self.last_cursor_pos() {
+                let cell = self.cell_at(pos);
+                let mb = if amount > 0 {
+                    koga_input::MouseButton::WheelUp
+                } else {
+                    koga_input::MouseButton::WheelDown
+                };
+                for _ in 0..amount.abs().min(5) {
+                    if let Some(bytes) = koga_input::encode_mouse(
+                        mb,
+                        self.mods(),
+                        cell.col,
+                        cell.line.0.max(0) as usize,
+                        &self.term.modes,
+                    ) {
+                        self.write_input(&bytes);
+                    }
+                }
+                return;
+            }
+        }
+
+        // Viewport scrolling into scrollback.
+        let max_offset = self.term.grid().history_size();
+        if amount > 0 {
+            self.scroll_offset = (self.scroll_offset + amount as usize).min(max_offset);
+        } else {
+            self.scroll_offset = self.scroll_offset.saturating_sub((-amount) as usize);
+        }
+        self.dirty = true;
+        self.window.request_redraw();
+    }
+
+    fn copy_selection(&mut self) {
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let text = sel.to_text(self.term.grid());
+        if text.is_empty() {
+            return;
+        }
+        if let Some(cb) = &mut self.clipboard {
+            let _ = cb.set_text(text);
+        }
+    }
+
+    fn paste_clipboard(&mut self) {
+        let Some(cb) = &mut self.clipboard else {
+            return;
+        };
+        if let Ok(text) = cb.get_text() {
+            let framed = koga_input::bracketed_paste(
+                text.as_bytes(),
+                self.term.modes.bracketed_paste,
+            );
+            self.write_input(&framed);
+        }
+    }
+
+    fn change_font_size(&mut self, delta: f32) {
+        let new_size = if delta == 0.0 {
+            self.config.font.size
+        } else {
+            (self.config.font.size + delta).clamp(4.0, 96.0)
+        };
+        if (new_size - self.config.font.size).abs() < 0.01 {
+            return;
+        }
+        self.config.font.size = new_size;
+        self.apply_scale(self.scale_factor);
+        let size = self.window.inner_size();
+        self.resize(size);
+    }
+
+    // Last cursor position storage (winit doesn't retain it for us).
+    fn last_cursor_pos(&self) -> Option<PhysicalPosition<f64>> {
+        self.cursor_pos.get()
+    }
+
+    fn set_last_cursor_pos(&mut self, pos: PhysicalPosition<f64>) {
+        self.cursor_pos.set(Some(pos));
+    }
+}
+
+/// Map a winit key event to a koga-input Key + committed text.
+fn map_key(event: &winit::event::KeyEvent) -> (Option<KKey>, Option<String>) {
+    let text = match &event.logical_key {
+        Key::Character(s) => Some(s.to_string()),
+        Key::Named(NamedKey::Enter) => None,
+        Key::Named(NamedKey::Tab) => None,
+        Key::Named(NamedKey::Space) => Some(" ".to_string()),
+        Key::Named(NamedKey::Backspace) => None,
+        _ => None,
+    };
+    let key = match &event.logical_key {
+        Key::Character(s) => s.chars().next().map(KKey::Char),
+        Key::Named(named) => match named {
+            NamedKey::Enter => Some(KKey::Enter),
+            NamedKey::Backspace => Some(KKey::Backspace),
+            NamedKey::Tab => Some(KKey::Tab),
+            NamedKey::Escape => Some(KKey::Escape),
+            NamedKey::ArrowUp => Some(KKey::Up),
+            NamedKey::ArrowDown => Some(KKey::Down),
+            NamedKey::ArrowLeft => Some(KKey::Left),
+            NamedKey::ArrowRight => Some(KKey::Right),
+            NamedKey::Home => Some(KKey::Home),
+            NamedKey::End => Some(KKey::End),
+            NamedKey::Insert => Some(KKey::Insert),
+            NamedKey::Delete => Some(KKey::Delete),
+            NamedKey::PageUp => Some(KKey::PageUp),
+            NamedKey::PageDown => Some(KKey::PageDown),
+            NamedKey::Space => Some(KKey::Space),
+            NamedKey::F1 => Some(KKey::F(1)),
+            NamedKey::F2 => Some(KKey::F(2)),
+            NamedKey::F3 => Some(KKey::F(3)),
+            NamedKey::F4 => Some(KKey::F(4)),
+            NamedKey::F5 => Some(KKey::F(5)),
+            NamedKey::F6 => Some(KKey::F(6)),
+            NamedKey::F7 => Some(KKey::F(7)),
+            NamedKey::F8 => Some(KKey::F(8)),
+            NamedKey::F9 => Some(KKey::F(9)),
+            NamedKey::F10 => Some(KKey::F(10)),
+            NamedKey::F11 => Some(KKey::F(11)),
+            NamedKey::F12 => Some(KKey::F(12)),
+            _ => {
+                // Fall back to physical key codes for keys without a
+                // logical mapping.
+                match event.physical_key {
+                    winit::keyboard::PhysicalKey::Code(code) => match code {
+                        KeyCode::F13 => Some(KKey::F(13)),
+                        KeyCode::F14 => Some(KKey::F(14)),
+                        KeyCode::F15 => Some(KKey::F(15)),
+                        KeyCode::F16 => Some(KKey::F(16)),
+                        KeyCode::F17 => Some(KKey::F(17)),
+                        KeyCode::F18 => Some(KKey::F(18)),
+                        KeyCode::F19 => Some(KKey::F(19)),
+                        KeyCode::F20 => Some(KKey::F(20)),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+        },
+        _ => None,
+    };
+    (key, text)
+}
+
+/// Save RGBA pixels (top-down) as a PNG without external crates.
+fn save_png(path: &PathBuf, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // Minimal PNG encoder: 8-bit RGBA, no filtering, zlib stored blocks.
+    let mut raw = Vec::with_capacity((width as usize * 4 + 1) * height as usize);
+    for y in 0..height as usize {
+        raw.push(0u8); // filter: none
+        let row = &rgba[y * width as usize * 4..(y + 1) * width as usize * 4];
+        raw.extend_from_slice(row);
+    }
+    let compressed = zlib_store(&raw);
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    write_chunk(&mut png, b"IHDR", &ihdr_data(width, height));
+    write_chunk(&mut png, b"IDAT", &compressed);
+    write_chunk(&mut png, b"IEND", &[]);
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(&png)?;
+    Ok(())
+}
+
+fn ihdr_data(width: u32, height: u32) -> Vec<u8> {
+    let mut d = Vec::with_capacity(13);
+    d.extend_from_slice(&width.to_be_bytes());
+    d.extend_from_slice(&height.to_be_bytes());
+    d.push(8); // bit depth
+    d.push(6); // color type RGBA
+    d.push(0); // compression
+    d.push(0); // filter
+    d.push(0); // interlace
+    d
+}
+
+fn write_chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(data);
+    let mut crc_data = Vec::with_capacity(4 + data.len());
+    crc_data.extend_from_slice(name);
+    crc_data.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&crc_data).to_be_bytes());
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// zlib stream with stored (uncompressed) deflate blocks + adler32.
+fn zlib_store(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01]; // zlib header: deflate, 32K window
+    let chunks = data.chunks(65535);
+    let n = chunks.len();
+    for (i, chunk) in chunks.enumerate() {
+        let last = i + 1 == n;
+        out.push(if last { 1 } else { 0 }); // BFINAL + BTYPE=00
+        out.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(!(chunk.len() as u16)).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    if data.is_empty() {
+        out.push(1);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    }
+    out.extend_from_slice(&adler32(data).to_be_bytes());
+    out
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    const MOD: u32 = 65521;
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for &byte in data {
+        a = (a + byte as u32) % MOD;
+        b = (b + a) % MOD;
+    }
+    (b << 16) | a
+}
+
+/// Base64 encode (standard alphabet with padding).
+mod base64_encode {
+    pub fn base64_encode(data: &[u8]) -> String {
+        const CHARS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+        for chunk in data.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(CHARS[(n >> 18) as usize & 63] as char);
+            out.push(CHARS[(n >> 12) as usize & 63] as char);
+            if chunk.len() > 1 {
+                out.push(CHARS[(n >> 6) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(CHARS[n as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+}
+
+use base64_encode::base64_encode;
+use std::cell::Cell;

@@ -14,3 +14,8 @@ koga-core = { path = "../koga-core" }
 koga-protocol = { path = "../koga-protocol" }
 koga-pty = { path = "../koga-pty" }
 koga-config = { path = "../koga-config" }
+koga-gui = { path = "../koga-gui", optional = true }
+
+[features]
+default = ["gui"]
+gui = ["dep:koga-gui"]

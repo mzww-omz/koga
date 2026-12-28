@@ -198,8 +198,9 @@ impl GlRenderer {
     /// Render a scene. Uploads changed atlas pages, batches rects into
     /// one draw call and glyphs into one draw call per atlas page.
     pub fn render(&mut self, scene: &Scene, fs: &FontSystem) {
-        self.width = scene.width_px.max(1);
-        self.height = scene.height_px.max(1);
+        // NOTE: the viewport/framebuffer size comes from resize() only.
+        // The scene may be smaller than the window (cell rounding); it is
+        // drawn top-left aligned within the framebuffer.
 
         // Collect draw batches first (no GL calls, no borrows held).
         let mut rect_verts: Vec<f32> = Vec::new();
@@ -361,6 +362,16 @@ impl GlRenderer {
             }
         }
         true
+    }
+
+    /// Current framebuffer width in pixels (set by resize()).
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Current framebuffer height in pixels (set by resize()).
+    pub fn height(&self) -> u32 {
+        self.height
     }
 
     /// Read back the framebuffer as RGBA pixels (top-down rows).

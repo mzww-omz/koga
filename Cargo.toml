@@ -11,6 +11,8 @@ members = [
     "crates/koga-text",
     "crates/koga-render",
     "crates/koga-render-gl",
+    "crates/koga-gui",
+    "crates/koga-render-metal",
 ]
 
 [workspace.package]
@@ -31,6 +33,11 @@ fontdue = "0.9"
 rustybuzz = "0.20"
 ttf-parser = "0.25"
 glow = "0.13"
+winit = { version = "0.29", default-features = false, features = ["x11", "rwh_05"] }
+glutin = { version = "0.31", default-features = false, features = ["egl", "glx", "x11"] }
+glutin-winit = "0.4"
+raw-window-handle = "0.5"
+arboard = { version = "3", default-features = false }
 
 [profile.release]
 lto = "thin"

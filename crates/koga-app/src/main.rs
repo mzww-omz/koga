@@ -61,6 +61,12 @@ fn real_main() -> Result<u8, String> {
     let mut working_dir: Option<std::path::PathBuf> = None;
     let mut command: Option<Vec<String>> = None;
     let mut headless = false;
+    #[allow(unused_variables, unused_assignments)]
+    let mut smoke_duration: Option<std::time::Duration> = None;
+    #[allow(unused_variables, unused_assignments)]
+    let mut screenshot: Option<std::path::PathBuf> = None;
+    #[allow(unused_variables, unused_assignments)]
+    let mut smoke_script: Option<String> = None;
     let mut i = 0;
 
     while i < args.len() {
@@ -121,6 +127,29 @@ fn real_main() -> Result<u8, String> {
                 return Ok(0);
             }
             "--headless" => headless = true,
+            "--smoke-test" => {
+                i += 1;
+                let secs: u64 = args
+                    .get(i)
+                    .ok_or("--smoke-test requires seconds")?
+                    .parse()
+                    .map_err(|_| "--smoke-test requires a number of seconds")?;
+                smoke_duration = Some(std::time::Duration::from_secs(secs));
+            }
+            "--screenshot" => {
+                i += 1;
+                screenshot = Some(std::path::PathBuf::from(
+                    args.get(i).ok_or("--screenshot requires a path")?,
+                ));
+            }
+            "--smoke-script" => {
+                i += 1;
+                smoke_script = Some(
+                    args.get(i)
+                        .ok_or("--smoke-script requires a command")?
+                        .clone(),
+                );
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
@@ -128,6 +157,19 @@ fn real_main() -> Result<u8, String> {
 
     let config =
         Config::load_or_default(&config_path).map_err(|e| format!("configuration error: {e}"))?;
+
+    #[cfg(feature = "gui")]
+    if !headless {
+        let opts = koga_gui::GuiOptions {
+            config: config.clone(),
+            command,
+            cwd: working_dir,
+            smoke_test_duration: smoke_duration,
+            screenshot_path: screenshot,
+            smoke_script,
+        };
+        return koga_gui::run(opts).map(|_| 0);
+    }
 
     if headless {
         let opts = HeadlessOptions {

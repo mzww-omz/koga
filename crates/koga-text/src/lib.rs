@@ -95,6 +95,8 @@ pub struct FontSystem {
     color_faces: Vec<ColorFace>,
     /// char → color face index (None = no color font covers it).
     color_char_face: HashMap<char, Option<usize>>,
+    /// cluster string → (face, glyph) for multi-scalar emoji sequences.
+    color_cluster_cache: HashMap<Box<str>, Option<(usize, u32)>>,
     /// (face, glyph, box_w, box_h) → placement cache.
     color_cache: HashMap<(usize, u32, u32, u32), ColorGlyphEntry>,
     color_atlas: cbdt::ColorAtlas,
@@ -163,6 +165,7 @@ impl FontSystem {
             ligatures: false,
             color_faces: Vec::new(),
             color_char_face: HashMap::new(),
+            color_cluster_cache: HashMap::new(),
             color_cache: HashMap::new(),
             color_atlas: cbdt::ColorAtlas::default(),
         };
@@ -515,6 +518,79 @@ impl FontSystem {
                 .glyph_index(c)?
                 .0 as u32
         };
+        self.color_glyph_by_id(face_idx, glyph_id, box_w, box_h)
+    }
+
+    /// Cluster-aware variant of `color_glyph`: shapes the whole grapheme
+    /// cluster (base + skin-tone modifiers / ZWJ / selectors / keycap)
+    /// with the color face and rasterizes the resulting single glyph, so
+    /// sequences like 👍🏻 or 👨‍👩‍👧‍👦 render as one combined image.
+    /// Falls back to the base char's own glyph when shaping does not
+    /// collapse the cluster to a single glyph.
+    pub fn color_glyph_cluster(
+        &mut self,
+        cluster: &[char],
+        box_w: f32,
+        box_h: f32,
+        force: bool,
+    ) -> Option<ColorGlyphEntry> {
+        let &base = cluster.first()?;
+        if cluster.len() == 1 {
+            return self.color_glyph(base, box_w, box_h, force);
+        }
+        if !force && !is_emoji_presentation(base) {
+            return None;
+        }
+        if box_w <= 0.0 || box_h <= 0.0 {
+            return None;
+        }
+        let (face_idx, glyph_id) = self.color_cluster_glyph(cluster, base)?;
+        self.color_glyph_by_id(face_idx, glyph_id, box_w, box_h)
+    }
+
+    /// Shape an emoji cluster with its color face; returns (face, glyph)
+    /// for the combined glyph, or the base char's glyph as fallback.
+    fn color_cluster_glyph(&mut self, cluster: &[char], base: char) -> Option<(usize, u32)> {
+        let face_idx = self.color_face_for(base)?;
+        let key: String = cluster.iter().collect();
+        if let Some(hit) = self.color_cluster_cache.get(key.as_str()) {
+            return *hit;
+        }
+        let resolved = (|| {
+            let face = &self.color_faces[face_idx];
+            let rb_face = rustybuzz::Face::from_slice(face.data.as_ref(), face.face_index)?;
+            let mut buffer = rustybuzz::UnicodeBuffer::new();
+            buffer.push_str(&key);
+            buffer.guess_segment_properties();
+            let output = rustybuzz::shape(&rb_face, &[], buffer);
+            let infos = output.glyph_infos();
+            if infos.len() == 1 && infos[0].cluster == 0 {
+                return Some((face_idx, infos[0].glyph_id as u32));
+            }
+            // Shaping did not collapse the cluster: use the base glyph.
+            let gid = ttf_parser::Face::parse(face.data.as_ref(), face.face_index)
+                .ok()?
+                .glyph_index(base)?
+                .0 as u32;
+            Some((face_idx, gid))
+        })();
+        // Bound the cache; entries are small and recomputable.
+        if self.color_cluster_cache.len() >= 4096 {
+            self.color_cluster_cache.clear();
+        }
+        self.color_cluster_cache
+            .insert(key.into_boxed_str(), resolved);
+        resolved
+    }
+
+    /// Cache lookup + rasterization for a resolved (face, glyph) pair.
+    fn color_glyph_by_id(
+        &mut self,
+        face_idx: usize,
+        glyph_id: u32,
+        box_w: f32,
+        box_h: f32,
+    ) -> Option<ColorGlyphEntry> {
         let key = (face_idx, glyph_id, box_w as u32, box_h as u32);
         let epoch = self.color_atlas.epoch();
         if let Some(e) = self.color_cache.get(&key) {

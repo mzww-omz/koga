@@ -100,6 +100,33 @@ pub fn is_regional_indicator(c: char) -> bool {
     ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
 }
 
+/// Emoji skin-tone modifiers. They combine with a preceding emoji base
+/// instead of occupying cells of their own.
+pub fn is_emoji_modifier(c: char) -> bool {
+    ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
+}
+
+/// Scalars that can participate in emoji sequences (ZWJ joining,
+/// modifier bases, VS16 bases). Deliberately broad; the terminal only
+/// consults this when a joiner, modifier or selector is actually
+/// present, so ordinary text never pays for it.
+pub fn is_emoji_joinable(c: char) -> bool {
+    let u = c as u32;
+    matches!(
+        u,
+        0x1F000..=0x1FAFF      // emoji & pictographs, transport, flags, RI
+        | 0x2600..=0x27BF      // misc symbols + dingbats
+        | 0x2B00..=0x2BFF      // arrows/stars block
+        | 0x2300..=0x23FF      // technical (⌚⌛⏰…)
+        | 0x2190..=0x21FF      // arrows (↔↩…)
+        | 0x00A9 | 0x00AE      // © ®
+        | 0x203C | 0x2049      // ‼ ⁉
+        | 0x2122 | 0x2139      // ™ ℹ
+        | 0x3030 | 0x303D      // 〰 〽
+        | 0x3297 | 0x3299 // ㊗ ㊙
+    )
+}
+
 /// True for scalars that never advance the cursor and attach to the
 /// previous cell (combining marks, variation selectors, ZWJ, etc.).
 pub fn is_zero_width(c: char) -> bool {

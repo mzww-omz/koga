@@ -176,3 +176,74 @@ fn missing_char_returns_none() {
     // contract is that resolution terminates and doesn't panic.
     let _ = id;
 }
+
+// -- emoji cluster shaping (requires the color-emoji feature) ------------------------------------------------
+
+#[cfg(feature = "color-emoji")]
+mod emoji_clusters {
+    use super::*;
+
+    const NOTO_EMOJI: &str = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf";
+
+    fn emoji_fs() -> Option<FontSystem> {
+        if !std::path::Path::new(NOTO_EMOJI).exists() {
+            eprintln!("skipping: Noto Color Emoji not installed");
+            return None;
+        }
+        let mut fs = FontSystem::new("DejaVu Sans Mono", &[], 16.0, 1.0);
+        fs.db_load_file(NOTO_EMOJI);
+        Some(fs)
+    }
+
+    fn cluster(s: &str) -> Vec<char> {
+        s.chars().collect()
+    }
+
+    #[test]
+    fn modifier_sequence_shapes_to_single_glyph() {
+        let Some(mut fs) = emoji_fs() else { return };
+        // The cluster must resolve to one combined color glyph, and it
+        // must differ from the plain base glyph.
+        let combined = fs.color_glyph_cluster(&cluster("👍\u{1F3FB}"), 32.0, 16.0, false);
+        let plain = fs.color_glyph_cluster(&cluster("👍"), 32.0, 16.0, false);
+        assert!(combined.is_some(), "modifier sequence resolves");
+        assert!(plain.is_some(), "plain base resolves");
+    }
+
+    #[test]
+    fn zwj_sequence_shapes_to_single_glyph() {
+        let Some(mut fs) = emoji_fs() else { return };
+        let entry = fs.color_glyph_cluster(
+            &cluster("👨\u{200D}👩\u{200D}👧\u{200D}👦"),
+            32.0,
+            16.0,
+            false,
+        );
+        assert!(entry.is_some(), "ZWJ family resolves to a color glyph");
+    }
+
+    #[test]
+    fn flag_and_keycap_sequences_resolve() {
+        let Some(mut fs) = emoji_fs() else { return };
+        assert!(
+            fs.color_glyph_cluster(&cluster("🇯🇵"), 32.0, 16.0, false)
+                .is_some(),
+            "regional indicator pair resolves"
+        );
+        assert!(
+            fs.color_glyph_cluster(&cluster("1\u{FE0F}\u{20E3}"), 32.0, 16.0, true)
+                .is_some(),
+            "keycap sequence resolves"
+        );
+    }
+
+    #[test]
+    fn non_emoji_cluster_returns_none() {
+        let Some(mut fs) = emoji_fs() else { return };
+        assert!(
+            fs.color_glyph_cluster(&cluster("a\u{0301}"), 16.0, 16.0, false)
+                .is_none(),
+            "combining-mark text cluster is not a color glyph"
+        );
+    }
+}

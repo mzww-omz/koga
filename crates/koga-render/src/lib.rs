@@ -839,11 +839,14 @@ fn build_row_glyphs(
             continue;
         }
         // Color emoji fast path: a color-bitmap glyph is drawn directly
-        // from the color atlas and breaks the monochrome run.
+        // from the color atlas and breaks the monochrome run. The whole
+        // grapheme cluster is shaped so emoji sequences (modifiers,
+        // ZWJ, flags, keycaps) render as one combined glyph.
         {
-            let has_vs16 = row.cluster_at(col).contains(&'\u{FE0F}');
+            let cluster = row.cluster_at(col);
+            let has_vs16 = cluster.contains(&'\u{FE0F}');
             let box_w = if cell.is_wide_char() { cw * 2.0 } else { cw };
-            if let Some(cg) = fs.color_glyph(cell.c, box_w, ch, has_vs16) {
+            if let Some(cg) = fs.color_glyph_cluster(&cluster, box_w, ch, has_vs16) {
                 let p = cg.placement;
                 scene.items.push(RenderItem::ColorGlyph {
                     page: p.page,

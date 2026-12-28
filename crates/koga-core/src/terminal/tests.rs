@@ -591,3 +591,128 @@ fn line_markers_travel_with_scroll() {
         Some(LineMarker::PromptStart)
     );
 }
+
+// -- emoji grapheme clusters ----------------------------------------------------------------------------------
+
+#[test]
+fn emoji_modifier_joins_base_cell() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "👍\u{1F3FB}"); // thumbs up + light skin tone
+    assert_eq!(t.cursor().point.col, 2, "modifier must not advance cursor");
+    let row = t.grid().screen_line(Line(0));
+    assert!(row.cell(0).is_wide_char());
+    assert!(row.cell(1).is_wide_spacer());
+    let cluster = row.cluster_at(0);
+    assert_eq!(cluster, vec!['👍', '\u{1F3FB}']);
+    assert_eq!(row_text(&t, 0), "👍\u{1F3FB}");
+}
+
+#[test]
+fn emoji_modifier_after_plain_text_stays_separate() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "a\u{1F3FB}");
+    // No emoji base: the modifier keeps its own (wide) cell.
+    assert_eq!(t.cursor().point.col, 3);
+}
+
+#[test]
+fn zwj_family_is_single_wide_cell() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "👨\u{200D}👩\u{200D}👧\u{200D}👦");
+    assert_eq!(t.cursor().point.col, 2, "ZWJ sequence occupies 2 cells");
+    let row = t.grid().screen_line(Line(0));
+    assert!(row.cell(0).is_wide_char());
+    assert!(row.cell(1).is_wide_spacer());
+    assert_eq!(row.cluster_at(0).len(), 7);
+    assert_eq!(row_text(&t, 0), "👨\u{200D}👩\u{200D}👧\u{200D}👦");
+}
+
+#[test]
+fn regional_indicator_pair_is_single_wide_cell() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "🇯🇵");
+    assert_eq!(t.cursor().point.col, 2, "flag pair occupies 2 cells");
+    let row = t.grid().screen_line(Line(0));
+    assert!(row.cell(0).is_wide_char());
+    assert_eq!(row.cluster_at(0).len(), 2);
+}
+
+#[test]
+fn vs16_widens_narrow_emoji_base() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "❤\u{FE0F}"); // heart + emoji presentation selector
+    assert_eq!(t.cursor().point.col, 2, "VS16 cluster is wide");
+    let row = t.grid().screen_line(Line(0));
+    assert!(row.cell(0).is_wide_char());
+    assert!(row.cell(1).is_wide_spacer());
+    assert_eq!(row.cluster_at(0), vec!['❤', '\u{FE0F}']);
+}
+
+#[test]
+fn vs16_on_plain_ascii_keeps_narrow_cell() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "a\u{FE0F}");
+    assert_eq!(t.cursor().point.col, 1, "VS16 on text must not widen");
+    let row = t.grid().screen_line(Line(0));
+    assert!(!row.cell(0).is_wide_char());
+    assert_eq!(row.cluster_at(0), vec!['a', '\u{FE0F}']);
+}
+
+#[test]
+fn keycap_sequence_is_single_wide_cell() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "1\u{FE0F}\u{20E3}");
+    assert_eq!(t.cursor().point.col, 2, "keycap occupies 2 cells");
+    let row = t.grid().screen_line(Line(0));
+    assert!(row.cell(0).is_wide_char());
+    assert_eq!(row.cluster_at(0).len(), 3);
+}
+
+#[test]
+fn fragmented_cluster_input_matches_whole_string() {
+    // Byte-level fragmentation is the parser's concern; at the core
+    // level, scalar-by-scalar delivery must equal whole-string delivery.
+    let sequence = "A👍\u{1F3FB}B👨\u{200D}👩\u{200D}👧\u{200D}👦C🇯🇵D❤\u{FE0F}E";
+    let mut whole = term(40, 5);
+    type_str(&mut whole, sequence);
+    let mut fragmented = term(40, 5);
+    for c in sequence.chars() {
+        fragmented.print(c);
+    }
+    assert_eq!(whole.cursor().point, fragmented.cursor().point);
+    for line in 0..5 {
+        assert_eq!(row_text(&whole, line), row_text(&fragmented, line));
+    }
+    // Cursor lands after all clusters: A(1) + 👍🏻(2) + B(1) + family(2)
+    // + C(1) + flag(2) + D(1) + ❤️(2) + E(1) = 13
+    assert_eq!(whole.cursor().point.col, 13);
+}
+
+#[test]
+fn cluster_survives_selection_text_extraction() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "x👍\u{1F3FB}y");
+    let row = t.grid().screen_line(Line(0));
+    // Mirror selection.rs: skip wide spacers, take full clusters.
+    let mut text = String::new();
+    for c in 0..4 {
+        if row.cell(c).is_wide_spacer() {
+            continue;
+        }
+        for ch in row.cluster_at(c) {
+            text.push(ch);
+        }
+    }
+    assert_eq!(text, "x👍\u{1F3FB}y");
+}
+
+#[test]
+fn overwrite_clears_cluster_extras() {
+    let mut t = term(10, 5);
+    type_str(&mut t, "👍\u{1F3FB}");
+    t.carriage_return();
+    type_str(&mut t, "ab");
+    let row = t.grid().screen_line(Line(0));
+    assert_eq!(row.cluster_at(0), vec!['a']);
+    assert_eq!(row_text(&t, 0), "ab");
+}

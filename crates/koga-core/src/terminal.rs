@@ -13,7 +13,9 @@ use crate::grid::{Grid, Line, LineRange, Point};
 use crate::mode::Modes;
 use crate::row::LineMarker;
 use crate::tabs::TabStops;
-use crate::unicode::{is_zero_width, WidthPolicy};
+use crate::unicode::{
+    is_emoji_joinable, is_emoji_modifier, is_regional_indicator, is_zero_width, WidthPolicy,
+};
 
 /// Which grid is active.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -512,9 +514,24 @@ impl Terminal {
 
         let width = self.width_policy.char_width(c);
 
-        // Zero-width scalars attach to the previous cell.
+        // Zero-width scalars attach to the previous cell. VS16 and the
+        // keycap mark may also widen a narrow base to emoji width.
         if width == 0 || is_zero_width(c) {
-            self.attach_zero_width(c);
+            let widen = matches!(c, '\u{FE0F}' | '\u{20E3}');
+            self.attach_zero_width(c, widen);
+            return;
+        }
+
+        // Emoji sequence scalars (skin-tone modifiers, ZWJ-joined
+        // emoji, regional-indicator pairs) combine with the previous
+        // cell instead of occupying new cells. Cheap range pre-check
+        // keeps ordinary text off the slow path.
+        if matches!(c as u32,
+            0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF
+            | 0x2300..=0x23FF | 0x2190..=0x21FF)
+            && self.joins_previous_cluster(c)
+        {
+            self.attach_zero_width(c, true);
             return;
         }
 
@@ -609,35 +626,136 @@ impl Terminal {
     }
 
     /// Attach a zero-width scalar to the cell before the cursor.
-    fn attach_zero_width(&mut self, c: char) {
-        let mut col = self.cursor.point.col;
-        if self.pending_wrap {
-            // Attach to the last cell of the line.
-            col = self.cols - 1;
-        } else if col == 0 {
-            // Nothing to attach to at column 0; attach to the previous
-            // line's last cell if it is wrapped, else ignore.
-            let line = self.cursor.point.line;
+    /// When `widen` is set, a narrow base cell is upgraded to a double-width
+    /// cell if the resulting cluster requires emoji presentation (VS16,
+    /// keycap mark, emoji modifier, ZWJ sequence, flag pair).
+    fn attach_zero_width(&mut self, c: char, widen: bool) {
+        let Some((line, col)) = self.prev_attach_target() else {
+            return;
+        };
+        self.grid_mut().screen_line_mut(line).push_extra(col, &[c]);
+        self.damage_line(line);
+        if widen {
+            self.try_widen_cell(line, col);
+        }
+    }
+
+    /// The cell that combining / zero-width / sequence scalars attach to:
+    /// the cell before the cursor, skipping wide spacers, honoring
+    /// pending-wrap and wrapped-line continuation. None when there is
+    /// nothing to attach to.
+    fn prev_attach_target(&self) -> Option<(Line, usize)> {
+        let line = self.cursor.point.line;
+        let (target_line, mut col) = if self.pending_wrap {
+            (line, self.cols - 1)
+        } else if self.cursor.point.col == 0 {
             if line.0 > 0 {
                 let prev = line.offset(-1);
                 if self.grid().screen_line(prev).wrapped {
-                    let last = self.cols - 1;
-                    self.grid_mut().screen_line_mut(prev).push_extra(last, &[c]);
-                    self.damage_line(prev);
+                    (prev, self.cols - 1)
+                } else {
+                    return None;
                 }
+            } else {
+                return None;
             }
-            return;
         } else {
+            (line, self.cursor.point.col - 1)
+        };
+        // Skip wide spacers: attach to the wide char itself.
+        if col > 0
+            && self
+                .grid()
+                .screen_line(target_line)
+                .cell(col)
+                .is_wide_spacer()
+        {
             col -= 1;
-            // Skip wide spacers: attach to the wide char itself.
-            let line = self.cursor.point.line;
-            if self.grid().screen_line(line).cell(col).is_wide_spacer() && col > 0 {
-                col -= 1;
-            }
         }
-        let line = self.cursor.point.line;
-        self.grid_mut().screen_line_mut(line).push_extra(col, &[c]);
+        Some((target_line, col))
+    }
+
+    /// True when scalar `c` combines with the previous cell's cluster
+    /// instead of being printed into a new cell: emoji skin-tone modifiers
+    /// after an emoji base, regional-indicator flag pairs, and emoji
+    /// following a ZWJ.
+    fn joins_previous_cluster(&self, c: char) -> bool {
+        let Some((line, col)) = self.prev_attach_target() else {
+            return false;
+        };
+        let cluster = self.grid().screen_line(line).cluster_at(col);
+        let Some(&base) = cluster.first() else {
+            return false;
+        };
+        if is_emoji_modifier(c) {
+            return is_emoji_joinable(base) || cluster.contains(&'\u{FE0F}');
+        }
+        if is_regional_indicator(c) {
+            // Pair with a lone preceding regional indicator.
+            return cluster.len() == 1 && is_regional_indicator(base);
+        }
+        // ZWJ sequence: the previous cluster ends with a joiner.
+        is_emoji_joinable(c) && cluster.last() == Some(&'\u{200D}')
+    }
+
+    /// Upgrade a narrow cell to a wide (2-cell) cluster when an emoji
+    /// presentation scalar arrives after the base was already printed.
+    /// Only applies when the cursor immediately follows the base cell and
+    /// the next cell is still blank; otherwise the cluster keeps its
+    /// original width rather than corrupting neighboring cells.
+    fn try_widen_cell(&mut self, line: Line, col: usize) {
+        if self.pending_wrap || col + 1 >= self.cols {
+            return;
+        }
+        if self.cursor.point.line != line || self.cursor.point.col != col + 1 {
+            return;
+        }
+        {
+            let row = self.grid_mut().screen_line_mut(line);
+            let cell = row.cell(col);
+            if cell.is_wide_char() || cell.is_wide_spacer() {
+                return;
+            }
+            let base = cell.c;
+            let cluster = row.cluster_at(col);
+            // Widen only for genuinely emoji clusters: an emoji-range base
+            // or a keycap mark. A bare VS16 on ordinary text (e.g. "a️")
+            // must not change the cell width.
+            let emoji_cluster = is_emoji_joinable(base) || cluster.contains(&'\u{20E3}');
+            if !emoji_cluster {
+                return;
+            }
+            let next = row.cell(col + 1);
+            if next.c != ' ' || next.is_wide_char() || next.is_wide_spacer() {
+                return;
+            }
+            if row.extras().iter().any(|e| e.col as usize == col + 1) {
+                return;
+            }
+            let fg = cell.fg;
+            let bg = cell.bg;
+            let flags = cell.flags;
+            let link = row.link_at(col);
+            let mut spacer = Cell::new(' ', fg, bg);
+            spacer.flags = flags;
+            spacer.flags.remove(Flags::WIDE_CHAR);
+            spacer.flags.insert(Flags::WIDE_SPACER);
+            *row.cell_mut(col + 1) = spacer;
+            row.cell_mut(col).flags.insert(Flags::WIDE_CHAR);
+            row.set_link(col + 1, link);
+        }
         self.damage_line(line);
+        // Shift the cursor past the new spacer cell.
+        let new_col = col + 2;
+        if new_col >= self.cols {
+            self.cursor.point.col = self.cols - 1;
+            if self.modes.autowrap {
+                self.pending_wrap = true;
+            }
+        } else {
+            self.cursor.point.col = new_col;
+        }
+        self.damage.cursor = true;
     }
 
     /// Perform an automatic wrap: CR + LF with the wrapped flag set.

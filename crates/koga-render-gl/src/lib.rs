@@ -19,7 +19,7 @@
 //! called when the app has damage; nothing runs on a fixed FPS loop.
 
 use glow::HasContext;
-use koga_render::{RenderItem, Rgba, Scene};
+use koga_render::{RenderItem, Scene};
 use koga_text::FontSystem;
 
 /// Minimum GL version this backend requires (documented rationale above).
@@ -480,52 +480,9 @@ fn create_program(
 }
 
 /// Push a rectangle as two triangles (6 vertices × 6 floats).
-fn push_rect(out: &mut Vec<f32>, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
-    let (r, g, b, a) = (c.r, c.g, c.b, c.a);
-    let x1 = x + w;
-    let y1 = y + h;
-    let verts = [
-        (x, y),
-        (x1, y),
-        (x, y1),
-        (x, y1),
-        (x1, y),
-        (x1, y1),
-    ];
-    for (vx, vy) in verts {
-        out.extend_from_slice(&[vx, vy, r, g, b, a]);
-    }
-}
+use koga_render::push_rect_verts as push_rect;
 
-/// Push a textured glyph quad (6 vertices × 8 floats).
-#[allow(clippy::too_many_arguments)]
-fn push_glyph(
-    out: &mut Vec<f32>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    u0: f32,
-    v0: f32,
-    u1: f32,
-    v1: f32,
-    c: Rgba,
-) {
-    let (r, g, b, a) = (c.r, c.g, c.b, c.a);
-    let x1 = x + w;
-    let y1 = y + h;
-    let verts = [
-        (x, y, u0, v0),
-        (x1, y, u1, v0),
-        (x, y1, u0, v1),
-        (x, y1, u0, v1),
-        (x1, y, u1, v0),
-        (x1, y1, u1, v1),
-    ];
-    for (vx, vy, tu, tv) in verts {
-        out.extend_from_slice(&[vx, vy, tu, tv, r, g, b, a]);
-    }
-}
+use koga_render::push_glyph_verts as push_glyph;
 
 fn slice_as_bytes(v: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) }

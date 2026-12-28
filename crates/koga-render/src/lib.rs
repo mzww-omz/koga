@@ -841,5 +841,57 @@ fn push_ime(
     });
 }
 
+/// Floats per rect vertex: x, y, r, g, b, a.
+pub const RECT_VERTEX_FLOATS: usize = 6;
+/// Floats per glyph vertex: x, y, u, v, r, g, b, a.
+pub const GLYPH_VERTEX_FLOATS: usize = 8;
+
+/// Push a solid-color quad as 6 vertices (2 triangles) into `out`.
+///
+/// Shared by all renderer backends so that geometry is identical between
+/// OpenGL and Metal. Coordinates are top-left-origin pixels.
+pub fn push_rect_verts(out: &mut Vec<f32>, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+    let (r, g, b, a) = (c.r, c.g, c.b, c.a);
+    let x1 = x + w;
+    let y1 = y + h;
+    let verts = [(x, y), (x1, y), (x, y1), (x, y1), (x1, y), (x1, y1)];
+    for (vx, vy) in verts {
+        out.extend_from_slice(&[vx, vy, r, g, b, a]);
+    }
+}
+
+/// Push a textured glyph quad as 6 vertices (2 triangles) into `out`.
+///
+/// `u0/v0/u1/v1` are atlas-space pixel coordinates. Shared by all renderer
+/// backends; see [`push_rect_verts`].
+#[allow(clippy::too_many_arguments)]
+pub fn push_glyph_verts(
+    out: &mut Vec<f32>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    c: Rgba,
+) {
+    let (r, g, b, a) = (c.r, c.g, c.b, c.a);
+    let x1 = x + w;
+    let y1 = y + h;
+    let verts = [
+        (x, y, u0, v0),
+        (x1, y, u1, v0),
+        (x, y1, u0, v1),
+        (x, y1, u0, v1),
+        (x1, y, u1, v0),
+        (x1, y1, u1, v1),
+    ];
+    for (vx, vy, tu, tv) in verts {
+        out.extend_from_slice(&[vx, vy, tu, tv, r, g, b, a]);
+    }
+}
+
 #[cfg(test)]
 mod tests;

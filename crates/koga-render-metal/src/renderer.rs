@@ -1,0 +1,541 @@
+//! Metal renderer implementation (macOS only). See `lib.rs` for status.
+
+use core::ffi::c_void;
+use core::ptr::NonNull;
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::ns_string;
+use objc2_metal::{
+    MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLCommandBuffer as _, MTLCommandQueue,
+    MTLCreateSystemDefaultDevice, MTLClearColor, MTLCommandEncoder as _, MTLDevice,
+    MTLDrawable, MTLLibrary as _, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
+    MTLRegion, MTLRenderCommandEncoder as _, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLVertexDescriptor, MTLVertexFormat, MTLVertexStepFunction, MTLViewport,
+};
+
+use koga_render::{push_glyph_verts, push_rect_verts, RenderItem, Scene, GLYPH_VERTEX_FLOATS, RECT_VERTEX_FLOATS};
+use koga_text::FontSystem;
+
+/// Initial vertex capacity of the streaming buffers.
+const INITIAL_CAPACITY_VERTICES: usize = 4096;
+
+/// Metal Shading Language source, compiled at runtime.
+///
+/// Vertex layouts (must match `koga-render`'s shared helpers):
+/// - rect:  `float2 pos [[attribute(0)]], float4 color [[attribute(1)]]` (24 bytes)
+/// - glyph: `float2 pos [[attribute(0)]], float2 uv [[attribute(1)]], float4 color [[attribute(2)]]` (32 bytes)
+///
+/// Buffer index 0 = vertices, buffer index 1 = `Uniforms`.
+const SHADER_SOURCE: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+struct Uniforms {
+    float2 screen_size;
+    float2 atlas_size;
+};
+
+struct RectIn {
+    float2 pos   [[attribute(0)]];
+    float4 color [[attribute(1)]];
+};
+
+struct RectOut {
+    float4 position [[position]];
+    float4 color;
+};
+
+vertex RectOut rect_vertex(RectIn in [[stage_in]],
+                           constant Uniforms& u [[buffer(1)]]) {
+    RectOut out;
+    float2 clip = float2(in.pos.x / u.screen_size.x * 2.0 - 1.0,
+                         1.0 - in.pos.y / u.screen_size.y * 2.0);
+    out.position = float4(clip, 0.0, 1.0);
+    out.color = in.color;
+    return out;
+}
+
+fragment float4 rect_fragment(RectOut in [[stage_in]]) {
+    return in.color;
+}
+
+struct GlyphIn {
+    float2 pos   [[attribute(0)]];
+    float2 uv    [[attribute(1)]];
+    float4 color [[attribute(2)]];
+};
+
+struct GlyphOut {
+    float4 position [[position]];
+    float2 uv;
+    float4 color;
+};
+
+vertex GlyphOut glyph_vertex(GlyphIn in [[stage_in]],
+                             constant Uniforms& u [[buffer(1)]]) {
+    GlyphOut out;
+    float2 clip = float2(in.pos.x / u.screen_size.x * 2.0 - 1.0,
+                         1.0 - in.pos.y / u.screen_size.y * 2.0);
+    out.position = float4(clip, 0.0, 1.0);
+    out.uv = in.uv / u.atlas_size;
+    out.color = in.color;
+    return out;
+}
+
+fragment float4 glyph_fragment(GlyphOut in [[stage_in]],
+                               texture2d<float> atlas [[texture(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float coverage = atlas.sample(s, in.uv).r;
+    return float4(in.color.rgb, in.color.a * coverage);
+}
+"#;
+
+/// Uniform block passed at vertex buffer index 1.
+#[repr(C)]
+struct Uniforms {
+    screen_size: [f32; 2],
+    atlas_size: [f32; 2],
+}
+
+#[derive(Debug)]
+pub struct MetalError(pub String);
+
+impl std::fmt::Display for MetalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MetalError {}
+
+fn ns_error(context: &str, e: &objc2_foundation::NSError) -> MetalError {
+    MetalError(format!("{context}: {}", e.localizedDescription()))
+}
+
+/// Metal backend for the shared render model.
+///
+/// Not `Send`/`Sync`: like all Objective-C object graphs, it must stay on
+/// the thread that created it (the main thread in koga's case).
+pub struct MetalRenderer {
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    rect_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    glyph_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    rect_buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    rect_capacity_vertices: usize,
+    glyph_buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    glyph_capacity_vertices: usize,
+    /// Uploaded atlas textures, indexed by page.
+    atlas_textures: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
+    /// Write counter of each uploaded page (re-upload on change).
+    atlas_uploaded_writes: Vec<u64>,
+    width: u32,
+    height: u32,
+    /// Stats for diagnostics.
+    pub last_rect_vertices: usize,
+    pub last_glyph_vertices: usize,
+    pub last_draw_calls: usize,
+}
+
+impl MetalRenderer {
+    /// Create a renderer for the given drawable pixel format
+    /// (normally `MTLPixelFormat::BGRA8Unorm` from the CAMetalLayer).
+    pub fn new(pixel_format: MTLPixelFormat) -> Result<Self, MetalError> {
+        let device =
+            MTLCreateSystemDefaultDevice().ok_or_else(|| MetalError("no default Metal device".into()))?;
+        let queue = device
+            .newCommandQueue()
+            .ok_or_else(|| MetalError("failed to create command queue".into()))?;
+
+        let library = device
+            .newLibraryWithSource_options_error(ns_string!(SHADER_SOURCE), None)
+            .map_err(|e| ns_error("shader compile", &e))?;
+
+        let rect_vs = library
+            .newFunctionWithName(ns_string!("rect_vertex"))
+            .ok_or_else(|| MetalError("missing rect_vertex function".into()))?;
+        let rect_fs = library
+            .newFunctionWithName(ns_string!("rect_fragment"))
+            .ok_or_else(|| MetalError("missing rect_fragment function".into()))?;
+        let glyph_vs = library
+            .newFunctionWithName(ns_string!("glyph_vertex"))
+            .ok_or_else(|| MetalError("missing glyph_vertex function".into()))?;
+        let glyph_fs = library
+            .newFunctionWithName(ns_string!("glyph_fragment"))
+            .ok_or_else(|| MetalError("missing glyph_fragment function".into()))?;
+
+        let rect_pipeline = Self::make_pipeline(
+            &device,
+            pixel_format,
+            Some(&rect_vs),
+            Some(&rect_fs),
+            &Self::rect_vertex_descriptor(),
+        )?;
+        let glyph_pipeline = Self::make_pipeline(
+            &device,
+            pixel_format,
+            Some(&glyph_vs),
+            Some(&glyph_fs),
+            &Self::glyph_vertex_descriptor(),
+        )?;
+
+        let rect_buffer = Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * RECT_VERTEX_FLOATS * 4)?;
+        let glyph_buffer = Self::make_buffer(&device, INITIAL_CAPACITY_VERTICES * GLYPH_VERTEX_FLOATS * 4)?;
+
+        Ok(Self {
+            device,
+            queue,
+            rect_pipeline,
+            glyph_pipeline,
+            rect_buffer,
+            rect_capacity_vertices: INITIAL_CAPACITY_VERTICES,
+            glyph_buffer,
+            glyph_capacity_vertices: INITIAL_CAPACITY_VERTICES,
+            atlas_textures: Vec::new(),
+            atlas_uploaded_writes: Vec::new(),
+            width: 1,
+            height: 1,
+            last_rect_vertices: 0,
+            last_glyph_vertices: 0,
+            last_draw_calls: 0,
+        })
+    }
+
+    fn make_buffer(
+        device: &ProtocolObject<dyn MTLDevice>,
+        bytes: usize,
+    ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
+        device
+            .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
+            .ok_or_else(|| MetalError(format!("failed to allocate {bytes}-byte buffer")))
+    }
+
+    fn rect_vertex_descriptor() -> Retained<MTLVertexDescriptor> {
+        let vd = MTLVertexDescriptor::new();
+        unsafe {
+            let attrs = vd.attributes();
+            let a0 = attrs.objectAtIndexedSubscript(0);
+            a0.setFormat(MTLVertexFormat::Float2);
+            a0.setOffset(0);
+            a0.setBufferIndex(0);
+            let a1 = attrs.objectAtIndexedSubscript(1);
+            a1.setFormat(MTLVertexFormat::Float4);
+            a1.setOffset(8);
+            a1.setBufferIndex(0);
+            let layouts = vd.layouts();
+            let l0 = layouts.objectAtIndexedSubscript(0);
+            l0.setStride((RECT_VERTEX_FLOATS * 4) as usize);
+            l0.setStepFunction(MTLVertexStepFunction::PerVertex);
+        }
+        vd
+    }
+
+    fn glyph_vertex_descriptor() -> Retained<MTLVertexDescriptor> {
+        let vd = MTLVertexDescriptor::new();
+        unsafe {
+            let attrs = vd.attributes();
+            let a0 = attrs.objectAtIndexedSubscript(0);
+            a0.setFormat(MTLVertexFormat::Float2);
+            a0.setOffset(0);
+            a0.setBufferIndex(0);
+            let a1 = attrs.objectAtIndexedSubscript(1);
+            a1.setFormat(MTLVertexFormat::Float2);
+            a1.setOffset(8);
+            a1.setBufferIndex(0);
+            let a2 = attrs.objectAtIndexedSubscript(2);
+            a2.setFormat(MTLVertexFormat::Float4);
+            a2.setOffset(16);
+            a2.setBufferIndex(0);
+            let layouts = vd.layouts();
+            let l0 = layouts.objectAtIndexedSubscript(0);
+            l0.setStride((GLYPH_VERTEX_FLOATS * 4) as usize);
+            l0.setStepFunction(MTLVertexStepFunction::PerVertex);
+        }
+        vd
+    }
+
+    fn make_pipeline(
+        device: &ProtocolObject<dyn MTLDevice>,
+        pixel_format: MTLPixelFormat,
+        vertex_fn: Option<&ProtocolObject<dyn objc2_metal::MTLFunction>>,
+        fragment_fn: Option<&ProtocolObject<dyn objc2_metal::MTLFunction>>,
+        vertex_descriptor: &MTLVertexDescriptor,
+    ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, MetalError> {
+        let desc = MTLRenderPipelineDescriptor::new();
+        desc.setVertexFunction(vertex_fn);
+        desc.setFragmentFunction(fragment_fn);
+        desc.setVertexDescriptor(Some(vertex_descriptor));
+        unsafe {
+            let ca = desc.colorAttachments().objectAtIndexedSubscript(0);
+            ca.setPixelFormat(pixel_format);
+            // Match the GL backend's SRC_ALPHA, ONE_MINUS_SRC_ALPHA blending.
+            ca.setBlendingEnabled(true);
+            ca.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+            ca.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            ca.setRgbBlendOperation(MTLBlendOperation::Add);
+            ca.setSourceAlphaBlendFactor(MTLBlendFactor::SourceAlpha);
+            ca.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            ca.setAlphaBlendOperation(MTLBlendOperation::Add);
+        }
+        device
+            .newRenderPipelineStateWithDescriptor_error(&desc)
+            .map_err(|e| ns_error("pipeline creation", &e))
+    }
+
+    /// Set the drawable size in physical pixels. Like the GL backend,
+    /// this is the only place the framebuffer size is defined.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.width = width.max(1);
+        self.height = height.max(1);
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Name of the Metal device, for diagnostics.
+    pub fn device_name(&self) -> String {
+        self.device.name().to_string()
+    }
+
+    /// Render a scene into `target` (the current drawable's texture) and
+    /// present `drawable`.
+    ///
+    /// The viewport comes from `resize()` only; the scene may be smaller
+    /// than the drawable (cell rounding) and is drawn top-left aligned,
+    /// exactly like the GL backend.
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        fs: &FontSystem,
+        target: &ProtocolObject<dyn MTLTexture>,
+        drawable: &ProtocolObject<dyn MTLDrawable>,
+    ) {
+        // Collect draw batches first (no Metal calls, no borrows held).
+        let mut rect_verts: Vec<f32> = Vec::new();
+        let mut glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
+            std::collections::BTreeMap::new();
+        for item in &scene.items {
+            match item {
+                RenderItem::Rect { x, y, w, h, color } => {
+                    push_rect_verts(&mut rect_verts, *x, *y, *w, *h, *color);
+                }
+                RenderItem::Glyph {
+                    page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x,
+                    y,
+                    w,
+                    h,
+                    color,
+                } => {
+                    let verts = glyphs_by_page.entry(*page).or_default();
+                    push_glyph_verts(verts, *x, *y, *w, *h, *u0, *v0, *u1, *v1, *color);
+                }
+            }
+        }
+
+        // Upload changed atlas pages before drawing.
+        for page in glyphs_by_page.keys() {
+            self.ensure_atlas_texture(*page, fs);
+        }
+
+        let Some(command_buffer) = self.queue.commandBuffer() else {
+            return;
+        };
+        let pass = MTLRenderPassDescriptor::new();
+        let cc = scene.clear_color;
+        unsafe {
+            let ca = pass.colorAttachments().objectAtIndexedSubscript(0);
+            ca.setTexture(Some(target));
+            ca.setLoadAction(MTLLoadAction::Clear);
+            ca.setClearColor(MTLClearColor {
+                red: cc.r as f64,
+                green: cc.g as f64,
+                blue: cc.b as f64,
+                alpha: cc.a as f64,
+            });
+            ca.setStoreAction(MTLStoreAction::Store);
+        }
+        let Some(encoder) = command_buffer.renderCommandEncoderWithDescriptor(&pass) else {
+            return;
+        };
+        encoder.setViewport(MTLViewport {
+            originX: 0.0,
+            originY: 0.0,
+            width: self.width as f64,
+            height: self.height as f64,
+            znear: 0.0,
+            zfar: 1.0,
+        });
+
+        let uniforms = Uniforms {
+            screen_size: [self.width as f32, self.height as f32],
+            atlas_size: [koga_text::atlas::PAGE_SIZE as f32; 2],
+        };
+        unsafe {
+            encoder.setVertexBytes_length_atIndex(
+                NonNull::from(&uniforms).cast::<c_void>(),
+                core::mem::size_of::<Uniforms>(),
+                1,
+            );
+        }
+
+        let mut draw_calls = 0usize;
+
+        // -- rects: one batched draw call ------------------------------
+        if !rect_verts.is_empty() {
+            self.write_rect_buffer(&rect_verts);
+            encoder.setRenderPipelineState(&self.rect_pipeline);
+            unsafe {
+                encoder.setVertexBuffer_offset_atIndex(Some(&*self.rect_buffer), 0, 0);
+                encoder.drawPrimitives_vertexStart_vertexCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    rect_verts.len() / RECT_VERTEX_FLOATS,
+                );
+            }
+            draw_calls += 1;
+            self.last_rect_vertices = rect_verts.len() / RECT_VERTEX_FLOATS;
+        } else {
+            self.last_rect_vertices = 0;
+        }
+
+        // -- glyphs: one draw call per atlas page -----------------------
+        let mut glyph_vertices = 0usize;
+        for (page, verts) in &glyphs_by_page {
+            if verts.is_empty() {
+                continue;
+            }
+            let Some(tex) = self
+                .atlas_textures
+                .get(*page as usize)
+                .and_then(|t| t.as_ref())
+                .cloned()
+            else {
+                continue;
+            };
+            self.write_glyph_buffer(verts);
+            encoder.setRenderPipelineState(&self.glyph_pipeline);
+            unsafe {
+                encoder.setVertexBuffer_offset_atIndex(Some(&*self.glyph_buffer), 0, 0);
+                encoder.setFragmentTexture_atIndex(Some(&*tex), 0);
+                encoder.drawPrimitives_vertexStart_vertexCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    verts.len() / GLYPH_VERTEX_FLOATS,
+                );
+            }
+            draw_calls += 1;
+            glyph_vertices += verts.len() / GLYPH_VERTEX_FLOATS;
+        }
+
+        encoder.endEncoding();
+        command_buffer.presentDrawable(drawable);
+        command_buffer.commit();
+
+        self.last_glyph_vertices = glyph_vertices;
+        self.last_draw_calls = draw_calls;
+    }
+
+    /// Copy rect vertices into the streaming buffer, growing it if needed.
+    fn write_rect_buffer(&mut self, verts: &[f32]) {
+        let needed = verts.len() / RECT_VERTEX_FLOATS;
+        if needed > self.rect_capacity_vertices {
+            let cap = (needed * 2).max(INITIAL_CAPACITY_VERTICES);
+            self.rect_buffer = Self::make_buffer(&self.device, cap * RECT_VERTEX_FLOATS * 4)
+                .expect("grow rect buffer");
+            self.rect_capacity_vertices = cap;
+        }
+        unsafe {
+            let dst = self.rect_buffer.contents().cast::<f32>().as_ptr();
+            core::ptr::copy_nonoverlapping(verts.as_ptr(), dst, verts.len());
+        }
+    }
+
+    /// Copy glyph vertices into the streaming buffer, growing it if needed.
+    fn write_glyph_buffer(&mut self, verts: &[f32]) {
+        let needed = verts.len() / GLYPH_VERTEX_FLOATS;
+        if needed > self.glyph_capacity_vertices {
+            let cap = (needed * 2).max(INITIAL_CAPACITY_VERTICES);
+            self.glyph_buffer = Self::make_buffer(&self.device, cap * GLYPH_VERTEX_FLOATS * 4)
+                .expect("grow glyph buffer");
+            self.glyph_capacity_vertices = cap;
+        }
+        unsafe {
+            let dst = self.glyph_buffer.contents().cast::<f32>().as_ptr();
+            core::ptr::copy_nonoverlapping(verts.as_ptr(), dst, verts.len());
+        }
+    }
+
+    /// Upload an atlas page if its generation changed. Returns false if
+    /// the page doesn't exist.
+    fn ensure_atlas_texture(&mut self, page: u32, fs: &FontSystem) -> bool {
+        let Some(atlas_page) = fs.atlas_page(page) else {
+            return false;
+        };
+        let idx = page as usize;
+        if self.atlas_textures.len() <= idx {
+            self.atlas_textures.resize(idx + 1, None);
+            self.atlas_uploaded_writes.resize(idx + 1, u64::MAX);
+        }
+        let needs_upload = self.atlas_textures[idx].is_none()
+            || self.atlas_uploaded_writes[idx] != atlas_page.write_counter;
+        if !needs_upload {
+            return true;
+        }
+
+        let tex = match &self.atlas_textures[idx] {
+            Some(t) => t.clone(),
+            None => {
+                let desc = unsafe {
+                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                        MTLPixelFormat::R8Unorm,
+                        koga_text::atlas::PAGE_SIZE as usize,
+                        koga_text::atlas::PAGE_SIZE as usize,
+                        false,
+                    )
+                };
+                desc.setStorageMode(MTLStorageMode::Shared);
+                desc.setUsage(MTLTextureUsage::ShaderRead);
+                match self.device.newTextureWithDescriptor(&desc) {
+                    Some(t) => t,
+                    None => return false,
+                }
+            }
+        };
+
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: koga_text::atlas::PAGE_SIZE as usize,
+                height: koga_text::atlas::PAGE_SIZE as usize,
+                depth: 1,
+            },
+        };
+        // SAFETY: `atlas_page.data` is a PAGE_SIZE*PAGE_SIZE R8 bitmap that
+        // outlives this call; the region matches its dimensions exactly.
+        unsafe {
+            tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                region,
+                0,
+                NonNull::new(atlas_page.data.as_ptr() as *mut c_void)
+                    .expect("atlas data is non-empty"),
+                koga_text::atlas::PAGE_SIZE as usize,
+            );
+        }
+        self.atlas_textures[idx] = Some(tex);
+        self.atlas_uploaded_writes[idx] = atlas_page.write_counter;
+        true
+    }
+}

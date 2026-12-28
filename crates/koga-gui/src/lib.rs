@@ -15,16 +15,23 @@
 //! Event-driven rendering: frames are produced only on damage
 //! (PTY output, input, resize, blink timer) — never a fixed FPS loop.
 
+#[cfg(not(target_os = "macos"))]
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "macos"))]
 use glutin::config::ConfigTemplateBuilder;
+#[cfg(not(target_os = "macos"))]
 use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, Version};
+#[cfg(not(target_os = "macos"))]
 use glutin::display::GetGlDisplay;
+#[cfg(not(target_os = "macos"))]
 use glutin::prelude::*;
+#[cfg(not(target_os = "macos"))]
 use glutin::surface::{SurfaceAttributesBuilder, WindowSurface};
+#[cfg(not(target_os = "macos"))]
 use raw_window_handle::HasRawWindowHandle;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{Event, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -40,8 +47,12 @@ use koga_input::{self, Key as KKey, Modifiers};
 use koga_protocol::Processor;
 use koga_pty::{PtySession, SpawnOptions};
 use koga_render::{build_scene, ImeComposition, RenderConfig, Rgba, ViewState};
+#[cfg(not(target_os = "macos"))]
 use koga_render_gl::GlRenderer;
 use koga_text::FontSystem;
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// User events delivered through the event loop proxy.
 enum UserEvent {
@@ -82,11 +93,66 @@ impl Default for GuiOptions {
 }
 
 /// Application state.
-struct App {
-    window: winit::window::Window,
+/// Rendering backend. OpenGL (glutin) on Linux/Windows/BSD; Metal on
+/// macOS, where no OpenGL context is ever created. Both expose the same
+/// minimal surface so the event loop code is shared.
+#[cfg(not(target_os = "macos"))]
+struct Backend {
     gl_context: glutin::context::PossiblyCurrentContext,
     gl_surface: glutin::surface::Surface<WindowSurface>,
     renderer: GlRenderer,
+}
+
+#[cfg(target_os = "macos")]
+struct Backend {
+    surface: macos::MetalSurface,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Backend {
+    fn resize(&mut self, size: PhysicalSize<u32>, _scale_factor: f64) {
+        self.gl_surface.resize(
+            &self.gl_context,
+            NonZeroU32::new(size.width.max(1)).unwrap(),
+            NonZeroU32::new(size.height.max(1)).unwrap(),
+        );
+        self.renderer.resize(size.width, size.height);
+    }
+
+    fn render(&mut self, scene: &koga_render::Scene, fs: &FontSystem) {
+        self.renderer.render(scene, fs);
+        let _ = self.gl_surface.swap_buffers(&self.gl_context);
+    }
+
+    fn read_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        Some((
+            self.renderer.width(),
+            self.renderer.height(),
+            self.renderer.read_pixels(),
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Backend {
+    fn resize(&mut self, size: PhysicalSize<u32>, scale_factor: f64) {
+        self.surface.resize(size.width, size.height, scale_factor);
+    }
+
+    fn render(&mut self, scene: &koga_render::Scene, fs: &FontSystem) {
+        self.surface.render(scene, fs);
+    }
+
+    fn read_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        // Metal readback is not implemented yet; on macOS use the OS
+        // screenshot UI (Cmd+Shift+4) until it is.
+        None
+    }
+}
+
+struct App {
+    window: winit::window::Window,
+    backend: Backend,
     fs: FontSystem,
     render_cfg: RenderConfig,
     config: Config,
@@ -132,7 +198,10 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         .with_inner_size(LogicalSize::new(width as f64, height as f64))
         .with_resizable(true);
 
-    // -- GL context creation (glutin 0.31 + winit 0.29) -------------------
+    // -- Backend creation -------------------------------------------------
+    // OpenGL path (Linux/Windows/BSD): glutin 0.31 + winit 0.29.
+    #[cfg(not(target_os = "macos"))]
+    let (window, backend) = {
     let template = ConfigTemplateBuilder::new()
         .with_alpha_size(8)
         .with_transparency(cfg.window.opacity < 1.0);
@@ -196,6 +265,31 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     };
     let mut renderer = unsafe { GlRenderer::new(gl) }.map_err(|e| e.to_string())?;
     renderer.resize(size.width, size.height);
+    (
+        window,
+        Backend {
+            gl_context,
+            gl_surface: surface,
+            renderer,
+        },
+    )
+    };
+
+    // Metal path (macOS): no OpenGL context is created.
+    #[cfg(target_os = "macos")]
+    let (window, backend) = {
+        let window = window_builder
+            .build(&event_loop)
+            .map_err(|e| format!("window build: {e}"))?;
+        let size = window.inner_size();
+        let scale = window.scale_factor();
+        let surface = macos::MetalSurface::new(&window, size.width, size.height, scale)?;
+        // One-line startup diagnostic (not telemetry; stays on stderr).
+        eprintln!("koga: metal device: {}", surface.device_name());
+        (window, Backend { surface })
+    };
+
+    let size = window.inner_size();
 
     // -- Terminal + PTY ----------------------------------------------------
     let scale_factor = window.scale_factor();
@@ -290,9 +384,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
 
     let mut app = App {
         window,
-        gl_context,
-        gl_surface: surface,
-        renderer,
+        backend,
         fs,
         render_cfg,
         config: cfg.clone(),
@@ -527,12 +619,7 @@ impl App {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        self.gl_surface.resize(
-            &self.gl_context,
-            NonZeroU32::new(size.width).unwrap(),
-            NonZeroU32::new(size.height).unwrap(),
-        );
-        self.renderer.resize(size.width, size.height);
+        self.backend.resize(size, self.window.scale_factor());
         let m = self.fs.metrics();
         let pad_x = self.render_cfg.padding[0];
         let pad_y = self.render_cfg.padding[1];
@@ -566,8 +653,7 @@ impl App {
             focused: self.focused,
         };
         let scene = build_scene(&self.term, &mut self.fs, &self.render_cfg, &view);
-        self.renderer.render(&scene, &self.fs);
-        let _ = self.gl_surface.swap_buffers(&self.gl_context);
+        self.backend.render(&scene, &self.fs);
         self.update_ime_cursor_area();
     }
 
@@ -592,9 +678,10 @@ impl App {
         };
         // Render one more frame, then read pixels back.
         self.redraw();
-        let pixels = self.renderer.read_pixels();
-        let w = self.renderer.width();
-        let h = self.renderer.height();
+        let Some((w, h, pixels)) = self.backend.read_pixels() else {
+            eprintln!("koga: screenshots are not yet supported on this backend");
+            return;
+        };
         if let Err(e) = save_png(&path, w, h, &pixels) {
             eprintln!("koga: screenshot failed: {e}");
         } else {

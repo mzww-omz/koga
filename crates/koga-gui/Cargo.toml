@@ -13,11 +13,22 @@ koga-config = { path = "../koga-config" }
 koga-input = { path = "../koga-input" }
 koga-text = { path = "../koga-text" }
 koga-render = { path = "../koga-render" }
-koga-render-gl = { path = "../koga-render-gl" }
 winit.workspace = true
-glutin.workspace = true
-glutin-winit.workspace = true
 raw-window-handle.workspace = true
-glow.workspace = true
 arboard.workspace = true
 libc.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+koga-render-gl = { path = "../koga-render-gl" }
+glutin.workspace = true
+glutin-winit.workspace = true
+glow.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+koga-render-metal = { path = "../koga-render-metal" }
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
+objc2-metal = "0.3"

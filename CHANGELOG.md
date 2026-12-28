@@ -5,6 +5,52 @@ project specification; dates are commit dates. The project has not yet
 reached v0.1.0-beta.1 — see [docs/LIMITATIONS.md](docs/LIMITATIONS.md)
 for why.
 
+## Unreleased (Phase V development, after 58eb395)
+
+### Added
+
+- **Emoji grapheme cluster model** (core): skin-tone modifiers
+  (U+1F3FB–U+1F3FF), ZWJ-joined emoji and regional-indicator pairs
+  attach to the previous cell instead of occupying new cells; VS16 and
+  the keycap mark widen a narrow emoji base to a double-width cell when
+  the cursor immediately follows it. Cluster width, cursor position,
+  selection, copy and search now agree on one logical cell model;
+  scalar-by-scalar (fragmented) input produces identical state.
+- **Cluster-aware color emoji shaping**: `FontSystem::color_glyph_cluster`
+  shapes the whole cluster with the color face via rustybuzz, so
+  sequences (👍🏻, 👨‍👩‍👧‍👦, 🇯🇵, 1️⃣, ❤️, 👩‍💻) rasterize as one combined
+  color glyph. Verified against Noto Color Emoji in the Linux GUI.
+- **Scrollback search UI**: Ctrl+Shift+F (Cmd+F on macOS) opens a
+  minimal bottom-edge bar; typing edits the query (never the PTY),
+  Enter/Shift+Enter step through matches with wraparound and scroll the
+  match into view, Alt+C toggles case-insensitive matching ([aa]
+  indicator), Escape closes and returns focus to the terminal. Match
+  highlighting draws all matches with the current one brighter. Results
+  are capped at 1000 (`find_all_limited` stops scanning early: 100k-line
+  hit-heavy query 227 ms → 85 ms measured). IME commit text extends the
+  query while the bar is open; new PTY output does not yank the view
+  while searching.
+- **Overlay render items** (`OverlayRect`, `OverlayGlyph`): drawn after
+  all terminal content in both the OpenGL and Metal backends so overlay
+  UI (the search bar) can cover text and keep its own label on top.
+
+### Verified (Linux GUI, Xvfb + xdotool)
+
+- Emoji sequences render as single combined glyphs with correct cell
+  advancement (screenshot-verified).
+- Search: open, query, counter, case toggle, match stepping,
+  scroll-to-match, Escape/focus return (screenshot-verified).
+- Ligatures (JetBrains Mono): => -> != == === <= >= <=> :: ... render
+  as combined glyphs with the cell grid preserved; mouse selection +
+  copy yields the original character sequences (clipboard-verified).
+
+### Changed
+
+- Binary sizes: GUI 4,182,144 → 4,204,480 B (+22 KB: cluster model,
+  cluster shaping, search UI); headless 1,199,096 → 1,201,240 B (+2 KB).
+- Tests: 302 → 317 passing, 0 clippy warnings; both macOS targets
+  still type-check clean.
+
 ## Unreleased (Phase IV development, after 29576b3)
 
 ### Added

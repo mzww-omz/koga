@@ -5,7 +5,7 @@ project specification; dates are commit dates. The project has not yet
 reached v0.1.0-beta.1 — see [docs/LIMITATIONS.md](docs/LIMITATIONS.md)
 for why.
 
-## Unreleased (Phase V development, after 58eb395)
+## Unreleased (Phase V development, after 0683109)
 
 ### Added
 
@@ -51,7 +51,7 @@ for why.
 - Tests: 302 → 317 passing, 0 clippy warnings; both macOS targets
   still type-check clean.
 
-## Unreleased (Phase IV development, after 29576b3)
+## Unreleased (Phase IV development, after b5218f8)
 
 ### Added
 
@@ -87,7 +87,7 @@ for why.
   SIXEL decoder, Kitty parser, image model — no PNG decoder, which
   stays feature-gated to GUI builds).
 
-## Unreleased (Phase III development, after 40aed89)
+## Unreleased (Phase III development, after 2da5c76)
 
 ### Fixed
 
@@ -151,7 +151,7 @@ for why.
   parser throughput). See [docs/SIZE.md](docs/SIZE.md).
 - Headless binary: 1,232,960 B → 1,166,008 B.
 
-## v0.1.0-alpha.2 (40aed89 and earlier)
+## v0.1.0-alpha.2 (2da5c76 and earlier)
 
 Working graphical terminal: winit window, OpenGL 3.3 renderer, Metal
 renderer (type-checked only), PTY integration, tabs, keyboard/mouse/

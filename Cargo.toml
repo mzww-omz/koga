@@ -8,6 +8,7 @@ members = [
     "crates/koga-app",
     "crates/koga-bench",
     "crates/koga-input",
+    "crates/koga-text",
 ]
 
 [workspace.package]
@@ -23,6 +24,10 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 portable-pty = "0.9"
 libc = "0.2"
+fontdb = "0.23"
+fontdue = "0.9"
+rustybuzz = "0.20"
+ttf-parser = "0.25"
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,400 @@
+//! # koga-text
+//!
+//! Typography pipeline (Phase J / P5):
+//!
+//! ```text
+//! font discovery (fontdb) → face loading (fontdue + ttf-parser)
+//!   → shaping (rustybuzz: ligatures, combining, CJK)
+//!   → rasterization (fontdue, antialiased coverage bitmaps)
+//!   → glyph atlas cache (CPU-side pages, shelf packing, bounded)
+//!   → (GPU upload happens in the render backend, not here)
+//! ```
+//!
+//! No GPU types leak into this crate; the atlas is plain CPU memory that
+//! backends upload as textures. All logic is headless-testable.
+//!
+//! Known limitation: color emoji fonts (CBDT/sbix) are not rasterized by
+//! fontdue; emoji render via monochrome outline fonts when available.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use fontdb::{Database, Family, Query, Style, Weight};
+
+pub mod atlas;
+pub mod shape;
+
+pub use atlas::{AtlasPage, CachedGlyph, GlyphCache};
+pub use shape::{shape_run, ShapedGlyph};
+
+/// Identifier for a loaded face variant.
+pub type FaceId = usize;
+
+/// One loaded font face (a specific family+weight+style variant).
+pub struct Face {
+    pub id: FaceId,
+    pub family: String,
+    pub bold: bool,
+    pub italic: bool,
+    data: Arc<[u8]>,
+    index: u32,
+    fontdue: fontdue::Font,
+}
+
+impl Face {
+    /// Glyph index for a char, if this face covers it.
+    pub fn glyph_index(&self, c: char) -> Option<u32> {
+        let face = ttf_parser::Face::parse(&self.data, self.index).ok()?;
+        face.glyph_index(c).map(|g| g.0 as u32)
+    }
+
+    fn rustybuzz_face(&self) -> Option<rustybuzz::Face<'_>> {
+        rustybuzz::Face::from_slice(&self.data, self.index)
+    }
+}
+
+/// Cell metrics derived from the primary font.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    /// Cell advance width in pixels.
+    pub cell_width: f32,
+    /// Cell height in pixels (line height).
+    pub cell_height: f32,
+    /// Distance from cell top to text baseline, in pixels.
+    pub baseline: f32,
+    /// Font size in pixels.
+    pub px_size: f32,
+}
+
+/// The typography system: font database, loaded faces, glyph cache.
+pub struct FontSystem {
+    db: Database,
+    faces: Vec<Face>,
+    /// (family, bold, italic) → FaceId
+    face_index: HashMap<(String, bool, bool), FaceId>,
+    /// char → FaceId fallback resolution cache.
+    char_face: HashMap<(char, bool, bool), Option<FaceId>>,
+    /// Primary family name.
+    primary_family: String,
+    /// Configured fallback families (tried in order).
+    fallback_families: Vec<String>,
+    pub cache: GlyphCache,
+    px_size: f32,
+    line_height: f32,
+    metrics: Metrics,
+    ligatures: bool,
+}
+
+impl FontSystem {
+    /// Create a font system with system fonts loaded.
+    pub fn new(primary_family: &str, fallback: &[String], px_size: f32, line_height: f32) -> FontSystem {
+        let mut db = Database::new();
+        db.load_system_fonts();
+        let mut fs = FontSystem {
+            db,
+            faces: Vec::new(),
+            face_index: HashMap::new(),
+            char_face: HashMap::new(),
+            primary_family: primary_family.to_string(),
+            fallback_families: fallback.to_vec(),
+            cache: GlyphCache::new(),
+            px_size,
+            line_height,
+            metrics: Metrics {
+                cell_width: 8.0,
+                cell_height: 16.0,
+                baseline: 12.0,
+                px_size,
+            },
+            ligatures: false,
+        };
+        fs.ensure_family_loaded(primary_family, false, false);
+        fs.recompute_metrics();
+        fs
+    }
+
+    pub fn set_ligatures(&mut self, enabled: bool) {
+        self.ligatures = enabled;
+    }
+
+    pub fn ligatures(&self) -> bool {
+        self.ligatures
+    }
+
+    /// Change the font size; clears the glyph cache and recomputes metrics.
+    pub fn set_px_size(&mut self, px: f32) {
+        if (px - self.px_size).abs() < 0.01 {
+            return;
+        }
+        self.px_size = px;
+        self.cache.clear();
+        self.recompute_metrics();
+    }
+
+    pub fn px_size(&self) -> f32 {
+        self.px_size
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        self.metrics
+    }
+
+    /// Load a family variant (regular/bold/italic/bold-italic) if available.
+    /// Returns the FaceId or None when the family is not installed.
+    pub fn ensure_family_loaded(&mut self, family: &str, bold: bool, italic: bool) -> Option<FaceId> {
+        let key = (family.to_string(), bold, italic);
+        if let Some(id) = self.face_index.get(&key) {
+            return Some(*id);
+        }
+        let query = Query {
+            families: &[Family::Name(family), Family::Monospace, Family::SansSerif],
+            weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+            style: if italic { Style::Italic } else { Style::Normal },
+            ..Query::default()
+        };
+        let id = self.db.query(&query)?;
+        let (data, index, face_family) = self.db.with_face_data(id, |data, index| {
+            let fam = self
+                .db
+                .face(id)
+                .map(|f| f.families.first().map(|n| n.0.clone()).unwrap_or_default())
+                .unwrap_or_default();
+            (data.to_vec(), index, fam)
+        })?;
+        let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
+        let fontdue = fontdue::Font::from_bytes(
+            data.clone(),
+            fontdue::FontSettings::default(),
+        )
+        .ok()?;
+        let face_id = self.faces.len();
+        self.faces.push(Face {
+            id: face_id,
+            family: if face_family.is_empty() {
+                family.to_string()
+            } else {
+                face_family
+            },
+            bold,
+            italic,
+            data,
+            index,
+            fontdue,
+        });
+        self.face_index.insert(key, face_id);
+        Some(face_id)
+    }
+
+    fn face(&self, id: FaceId) -> &Face {
+        &self.faces[id]
+    }
+
+    /// Resolve which face provides a glyph for `c` under the given style,
+    /// walking primary → configured fallbacks → any installed font.
+    pub fn resolve_char(&mut self, c: char, bold: bool, italic: bool) -> Option<FaceId> {
+        let key = (c, bold, italic);
+        if let Some(cached) = self.char_face.get(&key) {
+            return *cached;
+        }
+        let primary = self.ensure_family_loaded(&self.primary_family.clone(), bold, italic);
+        let mut result = primary.filter(|id| self.face(*id).glyph_index(c).is_some());
+
+        if result.is_none() {
+            for fam in self.fallback_families.clone() {
+                if let Some(id) = self.ensure_family_loaded(&fam, bold, italic) {
+                    if self.face(id).glyph_index(c).is_some() {
+                        result = Some(id);
+                        break;
+                    }
+                }
+            }
+        }
+        if result.is_none() {
+            // Last resort: any installed font covering the char. Prefer
+            // monospace-ish families to keep grid alignment sane.
+            let query = Query {
+                families: &[Family::Monospace, Family::SansSerif, Family::Serif],
+                ..Query::default()
+            };
+            let candidates: Vec<fontdb::ID> = self
+                .db
+                .faces()
+                .filter(|f| {
+                    f.families.iter().any(|(fam, _)| {
+                        self.db
+                            .query(&Query {
+                                families: &[Family::Name(fam)],
+                                ..Query::default()
+                            })
+                            .is_some()
+                    })
+                })
+                .map(|f| f.id)
+                .collect();
+            let _ = query;
+            for fid in candidates {
+                let loaded = self.db.with_face_data(fid, |data, index| {
+                    let face = ttf_parser::Face::parse(data, index).ok()?;
+                    if face.glyph_index(c).is_some() {
+                        let fam = self
+                            .db
+                            .face(fid)
+                            .and_then(|f| f.families.first().map(|n| n.0.clone()))
+                            .unwrap_or_default();
+                        Some((data.to_vec(), index, fam))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(Some((data, index, fam))) = loaded {
+                    let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
+                    if let Ok(fontdue) =
+                        fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default())
+                    {
+                        let face_id = self.faces.len();
+                        self.faces.push(Face {
+                            id: face_id,
+                            family: fam.clone(),
+                            bold,
+                            italic,
+                            data,
+                            index,
+                            fontdue,
+                        });
+                        self.face_index.insert((fam, bold, italic), face_id);
+                        result = Some(face_id);
+                        break;
+                    }
+                }
+            }
+        }
+        self.char_face.insert(key, result);
+        result
+    }
+
+    /// Recompute cell metrics from the primary regular face.
+    fn recompute_metrics(&mut self) {
+        let Some(id) = self.ensure_family_loaded(&self.primary_family.clone(), false, false) else {
+            return;
+        };
+        let face = self.face(id);
+        let px = self.px_size;
+        // Cell width: advance of 'M' (wide ASCII) — monospace fonts give
+        // the same advance for all ASCII; fall back to '0'.
+        let advance = face
+            .fontdue
+            .rasterize('M', px)
+            .0
+            .advance_width
+            .max(face.fontdue.rasterize('0', px).0.advance_width);
+        let line = face.fontdue.horizontal_line_metrics(px);
+        let (ascent, descent) = match line {
+            Some(m) => (m.ascent, m.descent),
+            None => (px * 0.8, px * 0.2),
+        };
+        let cell_height = ((ascent - descent) * self.line_height).ceil().max(1.0);
+        // Baseline sits at ascent from the top of the *unscaled* line box,
+        // centered within the (possibly taller) cell.
+        let content_height = ascent - descent;
+        let top_pad = (cell_height - content_height) / 2.0;
+        self.metrics = Metrics {
+            cell_width: advance.max(1.0),
+            cell_height,
+            baseline: top_pad + ascent,
+            px_size: px,
+        };
+    }
+
+    /// Shape a text run with the given face and return positioned glyphs
+    /// (advances/offsets in pixels).
+    pub fn shape(&self, face_id: FaceId, text: &str) -> Vec<ShapedGlyph> {
+        let face = self.face(face_id);
+        let Some(rb_face) = face.rustybuzz_face() else {
+            return Vec::new();
+        };
+        let upem = rb_face.units_per_em() as f32;
+        let px_scale = if upem > 0.0 { self.px_size / upem } else { 1.0 };
+        shape::shape_run(&rb_face, text, self.ligatures, px_scale)
+    }
+
+    /// Units-per-em of a face (for scale computations).
+    pub fn face_upem(&self, face_id: FaceId) -> f32 {
+        self.face(face_id)
+            .rustybuzz_face()
+            .map(|f| f.units_per_em() as f32)
+            .unwrap_or(1000.0)
+    }
+
+    /// Rasterize a glyph into the atlas cache. Returns the cached glyph
+    /// with atlas location and metrics, or None if rasterization fails.
+    pub fn rasterize(&mut self, face_id: FaceId, glyph_id: u32) -> Option<CachedGlyph> {
+        let px = self.px_size;
+        if let Some(g) = self.cache.get(face_id, glyph_id, px) {
+            return Some(g.clone());
+        }
+        let face = self.face(face_id);
+        let (metrics, bitmap) = face.fontdue.rasterize_indexed(glyph_id as u16, px);
+        if metrics.width == 0 || metrics.height == 0 {
+            // Whitespace glyph: cache a zero-size entry so we don't
+            // re-rasterize every frame.
+            let g = CachedGlyph {
+                face_id,
+                glyph_id,
+                px_size: px,
+                page: u32::MAX,
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+                bearing_x: metrics.xmin as f32,
+                bearing_y: metrics.ymin as f32,
+                advance: metrics.advance_width,
+            };
+            self.cache.insert(g.clone(), Vec::new());
+            return Some(g);
+        }
+        let g = self.cache.alloc(face_id, glyph_id, px, metrics.width, metrics.height, &bitmap);
+        let g = CachedGlyph {
+            bearing_x: metrics.xmin as f32,
+            bearing_y: metrics.ymin as f32,
+            advance: metrics.advance_width,
+            ..g
+        };
+        // Re-insert with final metrics (alloc stored preliminary entry).
+        self.cache.update_metrics(&g);
+        Some(g)
+    }
+
+    /// Load a font file directly into the database (tests, explicit
+    /// font paths from config).
+    pub fn db_load_file(&mut self, path: &str) {
+        self.db.load_font_file(path).ok();
+        self.face_index.clear();
+        self.char_face.clear();
+        self.ensure_family_loaded(&self.primary_family.clone(), false, false);
+        self.recompute_metrics();
+    }
+
+    /// Glyph index of a char in a specific face (0 when uncovered).
+    pub fn face_glyph(&self, face_id: FaceId, c: char) -> u32 {
+        self.face(face_id).glyph_index(c).unwrap_or(0)
+    }
+
+    /// Access an atlas page's CPU bitmap (for backend texture upload).
+    pub fn atlas_page(&self, page: u32) -> Option<&AtlasPage> {
+        self.cache.page(page)
+    }
+
+    /// Number of atlas pages currently allocated.
+    pub fn atlas_page_count(&self) -> usize {
+        self.cache.page_count()
+    }
+
+    /// Total cached glyph count (diagnostics).
+    pub fn cached_glyph_count(&self) -> usize {
+        self.cache.len()
+    }
+}
+
+#[cfg(test)]
+mod tests;

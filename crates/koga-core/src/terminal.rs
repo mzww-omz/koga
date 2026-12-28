@@ -527,6 +527,18 @@ impl Terminal {
                 row.cell_mut(col - 1).c = ' ';
                 row.cell_mut(col).flags.remove(Flags::WIDE_SPACER);
             }
+            // A wide write also clobbers cell(col + 1); if that cell was
+            // the FIRST half of an existing wide pair, the pair's spacer
+            // at col + 2 would be left orphaned (found by fuzzing).
+            // Clear it as well.
+            if width == 2
+                && col + 2 < cols
+                && row.cell(col + 1).is_wide_char()
+                && row.cell(col + 2).is_wide_spacer()
+            {
+                row.cell_mut(col + 2).flags.remove(Flags::WIDE_SPACER);
+                row.cell_mut(col + 2).c = ' ';
+            }
 
             let mut cell = Cell::new(c, pen.fg, pen.bg);
             cell.flags = pen.flags;

@@ -266,12 +266,12 @@ mod tests {
         };
         let mut session = PtySession::spawn(&opts).expect("spawn");
         let mut reader = session.take_reader();
-        let status = session.wait().expect("wait");
-        assert!(status.success, "exit status: {status:?}");
         let mut output = Vec::new();
         reader
             .read_to_end(&mut output)
             .expect("read master after exit");
+        let status = session.wait().expect("wait");
+        assert!(status.success, "exit status: {status:?}");
         let text = String::from_utf8_lossy(&output);
         assert!(text.contains("hello-pty"), "output was: {text:?}");
     }
@@ -289,9 +289,9 @@ mod tests {
         };
         let mut session = PtySession::spawn(&opts).expect("spawn");
         let mut reader = session.take_reader();
-        session.wait().expect("wait");
         let mut output = Vec::new();
         reader.read_to_end(&mut output).expect("read");
+        session.wait().expect("wait");
         let text = String::from_utf8_lossy(&output);
         assert!(text.contains("koga|truecolor"), "env was: {text:?}");
     }
@@ -313,9 +313,9 @@ mod tests {
         writer.write_all(b"ping\n").expect("write");
         writer.flush().expect("flush");
         drop(writer); // EOF so `read` returns
-        session.wait().expect("wait");
         let mut output = Vec::new();
         reader.read_to_end(&mut output).expect("read");
+        session.wait().expect("wait");
         let text = String::from_utf8_lossy(&output);
         assert!(text.contains("got:ping"), "output was: {text:?}");
     }

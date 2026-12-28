@@ -121,11 +121,12 @@ impl Modes {
             1 => self.cursor_keys_application,
             2 => self.ansi_mode,
             3 => self.deccolm,
-            5 => self.smooth_scroll,
-            6 => self.reverse_video,
-            7 => self.origin,
-            8 => self.autowrap,
-            9 => self.auto_repeat,
+            4 => self.smooth_scroll,
+            5 => self.reverse_video,
+            6 => self.origin,
+            7 => self.autowrap,
+            8 => self.auto_repeat,
+            9 => self.mouse_mode == MouseMode::X10,
             25 => self.cursor_visible,
             66 => self.keypad_application,
             67 => self.num_lock,
@@ -135,14 +136,14 @@ impl Modes {
             1047 | 1048 | 1049 => self.alt_screen,
             2004 => self.bracketed_paste,
             2026 => self.synchronized_output,
-            1000 => self.mouse_mode == MouseMode::X10,
+            1000 => self.mouse_mode == MouseMode::Normal,
             1002 => self.mouse_mode == MouseMode::ButtonEvent,
             1003 => self.mouse_mode == MouseMode::AnyEvent,
             1005 => self.mouse_encoding == MouseEncoding::Utf8,
             1006 => self.mouse_encoding == MouseEncoding::Sgr,
             1015 => self.mouse_encoding == MouseEncoding::Urxvt,
             1016 => self.mouse_encoding == MouseEncoding::SgrPixels,
-            9 | 1001 => return None, // 1001 (highlight tracking) unsupported
+            1001 => return None, // highlight tracking unsupported
             _ => return None,
         })
     }
@@ -153,11 +154,14 @@ impl Modes {
             1 => self.cursor_keys_application = value,
             2 => self.ansi_mode = value,
             3 => self.deccolm = value,
-            5 => self.smooth_scroll = value,
-            6 => self.reverse_video = value,
-            7 => self.origin = value,
-            8 => self.autowrap = value,
-            9 => self.auto_repeat = value,
+            4 => self.smooth_scroll = value,
+            5 => self.reverse_video = value,
+            6 => self.origin = value,
+            7 => self.autowrap = value,
+            8 => self.auto_repeat = value,
+            9 => {
+                self.mouse_mode = if value { MouseMode::X10 } else { MouseMode::None }
+            }
             25 => self.cursor_visible = value,
             66 => self.keypad_application = value,
             67 => self.num_lock = value,
@@ -169,7 +173,13 @@ impl Modes {
             2004 => self.bracketed_paste = value,
             2026 => self.synchronized_output = value,
             1000 => {
-                self.mouse_mode = if value { MouseMode::X10 } else { MouseMode::None }
+                self.mouse_mode = if value {
+                    MouseMode::Normal
+                } else if self.mouse_mode == MouseMode::Normal {
+                    MouseMode::None
+                } else {
+                    self.mouse_mode
+                }
             }
             1002 => {
                 self.mouse_mode = if value {
@@ -260,9 +270,10 @@ mod tests {
     #[test]
     fn dec_modes_roundtrip() {
         let mut m = Modes::default();
-        assert_eq!(m.get_dec(7), Some(false));
-        assert!(m.set_dec(7, true));
-        assert_eq!(m.get_dec(7), Some(true));
+        assert_eq!(m.get_dec(6), Some(false)); // DECOM default reset
+        assert!(m.set_dec(6, true));
+        assert_eq!(m.get_dec(6), Some(true));
+        assert_eq!(m.get_dec(7), Some(true)); // DECAWM default set
         assert_eq!(m.get_dec(9999), None);
         assert!(!m.set_dec(9999, true));
     }
@@ -282,7 +293,7 @@ mod tests {
     fn soft_reset_preserves_bracketed_paste() {
         let mut m = Modes::default();
         m.set_dec(2004, true);
-        m.set_dec(7, true);
+        m.set_dec(6, true); // DECOM
         m.soft_reset();
         assert!(m.bracketed_paste);
         assert!(!m.origin);

@@ -932,13 +932,13 @@ impl Terminal {
                 }
                 return true;
             }
-            6 => {
+            5 => {
                 // DECSCNM: reverse video is a render-time concern; flag damage.
                 self.modes.reverse_video = value;
                 self.damage_all();
                 return true;
             }
-            7 => {
+            6 => {
                 // DECOM: switching origin mode homes the cursor.
                 self.modes.origin = value;
                 self.goto(0, 0);

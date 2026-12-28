@@ -136,7 +136,7 @@ fn cursor_movement_clears_pending_wrap() {
 fn origin_mode_addressing() {
     let mut t = term(10, 10);
     t.set_scroll_region(2, 5);
-    t.set_mode_dec(7, true); // DECOM
+    t.set_mode_dec(6, true); // DECOM
     t.goto(0, 0);
     assert_eq!(t.cursor().point.line, Line(2));
     t.goto(1, 0);
@@ -151,7 +151,7 @@ fn deCOM_reset_homes_cursor() {
     let mut t = term(10, 10);
     t.set_scroll_region(2, 5);
     t.goto(5, 5);
-    t.set_mode_dec(7, true);
+    t.set_mode_dec(6, true); // DECOM
     assert_eq!(t.cursor().point.line, Line(2));
     assert_eq!(t.cursor().point.col, 0);
 }
@@ -540,11 +540,11 @@ fn decrqm_reports_unknown_modes_as_unrecognized() {
     let mut t = term(10, 5);
     t.report_mode(9999, true);
     assert_eq!(t.take_response(), b"\x1b[?9999;0$y");
-    t.report_mode(7, true);
-    assert_eq!(t.take_response(), b"\x1b[?7;2$y"); // reset
-    t.set_mode_dec(7, true);
-    t.report_mode(7, true);
-    assert_eq!(t.take_response(), b"\x1b[?7;1$y"); // set
+    t.report_mode(6, true);
+    assert_eq!(t.take_response(), b"\x1b[?6;2$y"); // DECOM reset
+    t.set_mode_dec(6, true);
+    t.report_mode(6, true);
+    assert_eq!(t.take_response(), b"\x1b[?6;1$y"); // DECOM set
 }
 
 // -- damage ------------------------------------------------------------------------------------------------

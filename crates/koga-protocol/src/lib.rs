@@ -148,13 +148,13 @@ mod tests {
     fn dec_private_modes() {
         let mut p = Processor::new();
         let mut t = Terminal::new(80, 24, 100);
-        feed_str(&mut p, &mut t, "\x1b[?7h"); // DECOM set
+        feed_str(&mut p, &mut t, "\x1b[?6h"); // DECOM set
         assert!(t.modes.origin);
-        feed_str(&mut p, &mut t, "\x1b[?7l");
+        feed_str(&mut p, &mut t, "\x1b[?6l");
         assert!(!t.modes.origin);
         // DECRQM query.
-        feed_str(&mut p, &mut t, "\x1b[?7$p");
-        assert_eq!(t.take_response(), b"\x1b[?7;2$y");
+        feed_str(&mut p, &mut t, "\x1b[?6$p");
+        assert_eq!(t.take_response(), b"\x1b[?6;2$y");
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub struct Performer<'a> {
     pub events: &'a mut Vec<AppEvent>,
     dcs: &'a mut DcsState,
     /// Last printed character, for REP (CSI b).
-    last_char: Option<char>,
+    pub(crate) last_char: Option<char>,
     /// modifyOtherKeys mode (xterm), accepted but limited.
     pub modify_other_keys: u8,
     /// Kitty keyboard flags (accepted; only flag 0 advertised).
@@ -400,7 +400,9 @@ impl<'a> Performer<'a> {
             (b'>', [], 'c') => self.term.send_da2(0),
             (b'>', [], 'm') => {
                 // modifyOtherKeys: accept and store (input side is app-layer).
-                self.modify_other_keys = Self::param_or(params, 0, 0) as u8;
+                if Self::param_or(params, 0, 0) == 4 {
+                    self.modify_other_keys = Self::param_or(params, 1, 0).min(2) as u8;
+                }
             }
             (b'>', [], 'u') => {
                 // Kitty keyboard push: accept flags, advertise none.

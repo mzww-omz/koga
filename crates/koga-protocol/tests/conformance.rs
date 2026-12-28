@@ -618,3 +618,22 @@ fn fragmented_tui_colors_preserve_attributes_and_bce() {
     assert_eq!(row.cell(2).fg, Color::Foreground);
     assert_eq!(t.grid().screen_line(Line(2)).cell(7).bg, row.cell(0).bg);
 }
+
+#[test]
+fn repeat_and_keyboard_negotiation_survive_chunk_boundaries() {
+    let mut term = koga_core::Terminal::new(12, 2, 0);
+    let mut p = koga_protocol::Processor::new();
+    for byte in b"x\x1b[3b\x1b[>4;2m" {
+        p.feed(&[*byte], &mut term);
+    }
+    assert_eq!(
+        term.grid()
+            .screen_line(koga_core::Line(0))
+            .text()
+            .trim_end(),
+        "xxxx"
+    );
+    assert_eq!(p.modify_other_keys, 2);
+    p.feed(b"\x1b[>4;0m", &mut term);
+    assert_eq!(p.modify_other_keys, 0);
+}

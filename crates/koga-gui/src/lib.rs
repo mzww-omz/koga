@@ -179,8 +179,7 @@ struct Tab {
     search: Option<SearchState>,
     search_generation: u64,
     dirty: bool,
-    modify_other_keys: u8,
-    kitty_flags: u16,
+    sync_started: Option<Instant>,
 }
 
 /// Per-tab scrollback search state (the GUI side of the search UI).
@@ -574,7 +573,9 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                 }
                 Event::UserEvent(UserEvent::Blink) => {
                     let tab = &app.tabs[app.active];
-                    if tab.term.cursor().style.blinking() && app.render_cfg.cursor_blinking {
+                    if tab.sync_started.is_some()
+                        || tab.term.cursor().style.blinking() && app.render_cfg.cursor_blinking
+                    {
                         app.window.request_redraw();
                     }
                 }
@@ -600,6 +601,13 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         }
                     }
                     WindowEvent::Focused(f) => {
+                        let tab = &mut app.tabs[app.active];
+                        if app.focused != f && tab.term.modes.focus_reporting {
+                            tab.write_input(if f { b"\x1b[I" } else { b"\x1b[O" });
+                        }
+                        if !f {
+                            tab.ime.preedit.clear();
+                        }
                         app.focused = f;
                         app.tabs[app.active].dirty = true;
                         app.window.request_redraw();
@@ -759,8 +767,7 @@ fn spawn_tab(
         search: None,
         search_generation: 0,
         dirty: true,
-        modify_other_keys: 0,
-        kitty_flags: 0,
+        sync_started: None,
     })
 }
 
@@ -948,6 +955,9 @@ impl App {
         }
         let tab = &mut self.tabs[idx];
         let events = tab.processor.feed(chunk, &mut tab.term);
+        if !tab.term.modes.synchronized_output && tab.sync_started.take().is_some() {
+            tab.dirty = true;
+        }
         if diag::trace_input() {
             let point = tab.term.cursor().point;
             eprintln!(
@@ -1044,6 +1054,15 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        if tab.term.modes.synchronized_output {
+            let started = tab.sync_started.get_or_insert_with(Instant::now);
+            if started.elapsed() < Duration::from_millis(150) {
+                return;
+            }
+            tab.term.modes.synchronized_output = false;
+        }
+        tab.sync_started = None;
         let bar_h = self.tab_bar_height();
         let tab_bar = if bar_h > 0.0 {
             Some(koga_render::TabBar {
@@ -1335,8 +1354,8 @@ impl App {
         let tab = &mut self.tabs[self.active];
         let protocol = koga_input::keyboard_protocol(
             &tab.term.modes,
-            tab.modify_other_keys,
-            tab.kitty_flags,
+            tab.processor.modify_other_keys,
+            0,
             false,
         );
         if let Some(k) = key {

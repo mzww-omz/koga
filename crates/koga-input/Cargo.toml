@@ -1,0 +1,9 @@
+[package]
+name = "koga-input"
+description = "koga input encoding: keyboard (legacy/CSI u/kitty/modifyOtherKeys) and mouse (X10/X11/SGR/URXVT) protocols"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+koga-core = { path = "../koga-core" }

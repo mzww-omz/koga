@@ -9,6 +9,7 @@ members = [
     "crates/koga-bench",
     "crates/koga-input",
     "crates/koga-text",
+    "crates/koga-render",
 ]
 
 [workspace.package]

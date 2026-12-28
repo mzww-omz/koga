@@ -1,0 +1,812 @@
+//! # koga-render
+//!
+//! The shared render model (Phase K.1 / P2). Converts terminal state +
+//! typography into a backend-agnostic [`Scene`]: a flat list of
+//! rectangles and atlas-glyph quads in pixel coordinates, in z-order.
+//!
+//! Both the OpenGL backend ([`koga-render-gl`]) and the Metal backend
+//! consume this same scene — neither interprets terminal state itself,
+//! which guarantees consistent output across backends.
+//!
+//! Z-order (back to front):
+//! ```text
+//! clear color → cell backgrounds → selection → glyphs →
+//! text decorations → cursor → IME composition
+//! ```
+//!
+//! No GPU API types appear here. Coordinates are physical pixels;
+//! backends apply their own projection.
+
+use koga_core::cell::{Flags, UnderlineStyle};
+use koga_core::color::{Color, Rgb};
+use koga_core::cursor::CursorStyle;
+use koga_core::grid::Line;
+use koga_core::selection::Selection;
+use koga_core::terminal::Terminal;
+use koga_text::{CachedGlyph, FontSystem};
+
+/// RGBA color with straight (non-premultiplied) alpha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Default for Rgba {
+    fn default() -> Self {
+        Rgba::new(0.0, 0.0, 0.0, 1.0)
+    }
+}
+
+impl Rgba {
+    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Rgba {
+        Rgba { r, g, b, a }
+    }
+
+    pub fn from_rgb(c: Rgb, a: f32) -> Rgba {
+        Rgba {
+            r: c.r as f32 / 255.0,
+            g: c.g as f32 / 255.0,
+            b: c.b as f32 / 255.0,
+            a,
+        }
+    }
+
+    pub fn with_alpha(self, a: f32) -> Rgba {
+        Rgba { a, ..self }
+    }
+}
+
+/// One draw command in the scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RenderItem {
+    /// Solid rectangle (cell background, selection, cursor, decoration).
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Rgba,
+    },
+    /// Textured quad from a glyph atlas page (coverage in the alpha
+    /// channel; `color` tints it).
+    Glyph {
+        page: u32,
+        /// UV rect in atlas pixels (u0, v0, u1, v1).
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Rgba,
+    },
+}
+
+/// A complete frame description.
+#[derive(Clone, Debug, Default)]
+pub struct Scene {
+    pub clear_color: Rgba,
+    pub items: Vec<RenderItem>,
+    pub width_px: u32,
+    pub height_px: u32,
+}
+
+impl Scene {
+    pub fn rect_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| matches!(i, RenderItem::Rect { .. }))
+            .count()
+    }
+
+    pub fn glyph_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| matches!(i, RenderItem::Glyph { .. }))
+            .count()
+    }
+}
+
+/// Rendering configuration (converted from TOML config by the app).
+#[derive(Clone, Debug)]
+pub struct RenderConfig {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor_color: Rgb,
+    pub cursor_text_color: Rgb,
+    pub selection_background: Rgba,
+    pub selection_foreground: Option<Rgb>,
+    /// 16 ANSI colors.
+    pub palette: [Rgb; 16],
+    /// Padding in physical pixels [x, y].
+    pub padding: [f32; 2],
+    pub bold_uses_bright_colors: bool,
+    pub dim_opacity: f32,
+    pub cursor_style: CursorStyle,
+    pub cursor_blinking: bool,
+    /// Background opacity multiplier for the clear color.
+    pub background_opacity: f32,
+}
+
+impl Default for RenderConfig {
+    fn default() -> Self {
+        RenderConfig {
+            foreground: Rgb::new(0xe5, 0xe5, 0xe5),
+            background: Rgb::new(0x00, 0x00, 0x00),
+            cursor_color: Rgb::new(0xe5, 0xe5, 0xe5),
+            cursor_text_color: Rgb::new(0x00, 0x00, 0x00),
+            selection_background: Rgba::new(0.25, 0.25, 0.25, 0.6),
+            selection_foreground: None,
+            palette: koga_core::color::DEFAULT_PALETTE,
+            padding: [4.0, 4.0],
+            bold_uses_bright_colors: false,
+            dim_opacity: 0.66,
+            cursor_style: CursorStyle::Block,
+            cursor_blinking: true,
+            background_opacity: 1.0,
+        }
+    }
+}
+
+/// IME composition state for rendering the preedit string.
+#[derive(Clone, Debug, Default)]
+pub struct ImeComposition {
+    pub preedit: String,
+    /// Byte offset of the cursor within the preedit (for the caret).
+    pub cursor_byte: Option<usize>,
+}
+
+/// The xterm 256-color palette (16 system + 216 cube + 24 grays).
+pub fn xterm_palette(idx: u8, system: &[Rgb; 16]) -> Rgb {
+    match idx {
+        0..=15 => system[idx as usize],
+        16..=231 => {
+            let n = idx - 16;
+            let r = n / 36;
+            let g = (n % 36) / 6;
+            let b = n % 6;
+            let conv = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            Rgb::new(conv(r), conv(g), conv(b))
+        }
+        232..=255 => {
+            let v = 8 + (idx - 232) * 10;
+            Rgb::new(v, v, v)
+        }
+    }
+}
+
+/// Resolve a cell Color to RGBA using the config palette and the
+/// terminal's dynamic color overrides (OSC 4/10/11/12).
+pub fn resolve_color(color: Color, cfg: &RenderConfig, term: &Terminal, foreground: bool) -> Rgba {
+    let rgb = match color {
+        Color::Spec(c) => c,
+        Color::Indexed(i) => xterm_palette(i, &cfg.palette),
+        Color::Named(i) => {
+            // Dynamic palette overrides (OSC 4) win over config.
+            term.colors.palette_color(i as usize)
+        }
+        Color::Foreground => term.colors.foreground(),
+        Color::Background => term.colors.background(),
+        Color::Cursor => term.colors.cursor(),
+    };
+    let _ = foreground;
+    Rgba::from_rgb(rgb, 1.0)
+}
+
+/// Build a scene for the current terminal state.
+///
+/// `time_seconds` drives cursor blinking. `selection` and `ime` are
+/// optional overlays. The font system is mutated (glyph cache fills).
+pub fn build_scene(
+    term: &Terminal,
+    fs: &mut FontSystem,
+    cfg: &RenderConfig,
+    selection: Option<&Selection>,
+    ime: Option<&ImeComposition>,
+    time_seconds: f32,
+    focused: bool,
+) -> Scene {
+    let m = fs.metrics();
+    let cw = m.cell_width;
+    let ch = m.cell_height;
+    let pad_x = cfg.padding[0];
+    let pad_y = cfg.padding[1];
+    let cols = term.cols();
+    let rows = term.rows();
+    let width_px = (pad_x * 2.0 + cols as f32 * cw).ceil() as u32;
+    let height_px = (pad_y * 2.0 + rows as f32 * ch).ceil() as u32;
+
+    let mut scene = Scene {
+        clear_color: Rgba::from_rgb(term.colors.background(), cfg.background_opacity),
+        items: Vec::with_capacity(cols * rows / 2),
+        width_px,
+        height_px,
+    };
+
+    let grid = term.grid();
+    let modes = &term.modes;
+
+    // Selection range (normalized), if any.
+    let sel = selection.map(|s| s.normalized());
+
+    // Pass 1: cell backgrounds + selection.
+    for row_idx in 0..rows {
+        let line = Line(row_idx as isize);
+        let row = grid.screen_line(line);
+        let y = pad_y + row_idx as f32 * ch;
+        for col in 0..cols {
+            let cell = row.cell(col);
+            if cell.is_wide_spacer() {
+                continue;
+            }
+            let x = pad_x + col as f32 * cw;
+            let w = if cell.is_wide_char() { cw * 2.0 } else { cw };
+
+            // Background color (with inverse video swap).
+            let mut bg = cell.bg;
+            let mut fg = cell.fg;
+            if cell.flags.contains(Flags::INVERSE) || modes.reverse_video {
+                std::mem::swap(&mut bg, &mut fg);
+            }
+            let is_default_bg = bg == Color::Background;
+            if !is_default_bg {
+                let color = resolve_color(bg, cfg, term, false);
+                scene.items.push(RenderItem::Rect {
+                    x,
+                    y,
+                    w,
+                    h: ch,
+                    color,
+                });
+            }
+
+            // Selection highlight.
+            if let Some((start, end)) = sel {
+                let point = koga_core::grid::Point::new(line, col);
+                if point >= start && point <= end {
+                    scene.items.push(RenderItem::Rect {
+                        x,
+                        y,
+                        w,
+                        h: ch,
+                        color: cfg.selection_background,
+                    });
+                }
+            }
+        }
+    }
+
+    // Pass 2: glyphs, row by row, run by run (runs = contiguous cells
+    // with identical style attributes).
+    for row_idx in 0..rows {
+        let line = Line(row_idx as isize);
+        let y = pad_y + row_idx as f32 * ch;
+        build_row_glyphs(
+            term, fs, cfg, &mut scene, line, row_idx, y, cw, ch, pad_x, sel,
+        );
+    }
+
+    // Pass 3: text decorations (underline, strikethrough).
+    for row_idx in 0..rows {
+        let line = Line(row_idx as isize);
+        let row = grid.screen_line(line);
+        let y = pad_y + row_idx as f32 * ch;
+        for col in 0..cols {
+            let cell = row.cell(col);
+            if cell.is_wide_spacer() {
+                continue;
+            }
+            let x = pad_x + col as f32 * cw;
+            let w = if cell.is_wide_char() { cw * 2.0 } else { cw };
+            let style = cell.flags.underline();
+            if style != UnderlineStyle::None {
+                let color = if cell.flags.contains(Flags::UNDERLINE_COLOR) {
+                    resolve_color(cell.underline_color, cfg, term, false)
+                } else {
+                    resolve_color(cell.fg, cfg, term, true)
+                };
+                push_underline(&mut scene, style, x, y, w, ch, color);
+            }
+            if cell.flags.contains(Flags::STRIKETHROUGH) {
+                let color = resolve_color(cell.fg, cfg, term, true);
+                let sy = y + ch * 0.55;
+                scene.items.push(RenderItem::Rect {
+                    x,
+                    y: sy,
+                    w,
+                    h: (ch * 0.06).max(1.0),
+                    color,
+                });
+            }
+        }
+    }
+
+    // Pass 4: cursor.
+    if term.cursor().visible && (focused || cfg.cursor_style != CursorStyle::Hidden) {
+        push_cursor(term, cfg, &mut scene, cw, ch, pad_x, pad_y, time_seconds, focused);
+    }
+
+    // Pass 5: IME composition (preedit drawn at cursor, underlined).
+    if let Some(ime) = ime {
+        if !ime.preedit.is_empty() {
+            push_ime(term, fs, cfg, &mut scene, ime, cw, ch, pad_x, pad_y);
+        }
+    }
+
+    scene
+}
+
+/// Emit glyph quads for one row. Cells are grouped into runs of
+/// identical style; each run is shaped once. Glyph positions snap to
+/// cell boundaries so fallback fonts cannot break grid alignment;
+/// multi-cell ligatures draw once and consume the covered cells.
+#[allow(clippy::too_many_arguments)]
+fn build_row_glyphs(
+    term: &Terminal,
+    fs: &mut FontSystem,
+    cfg: &RenderConfig,
+    scene: &mut Scene,
+    line: Line,
+    row_idx: usize,
+    y: f32,
+    cw: f32,
+    ch: f32,
+    pad_x: f32,
+    sel: Option<(koga_core::grid::Point, koga_core::grid::Point)>,
+) {
+    let grid = term.grid();
+    let row = grid.screen_line(line);
+    let cols = term.cols();
+    let m = fs.metrics();
+    let baseline = m.baseline;
+
+    let mut col = 0usize;
+    while col < cols {
+        let cell = row.cell(col);
+        if cell.is_wide_spacer() || cell.c == ' ' {
+            col += 1;
+            continue;
+        }
+        // Determine style key for run grouping.
+        let bold = cell.flags.contains(Flags::BOLD);
+        let italic = cell.flags.contains(Flags::ITALIC);
+        let dim = cell.flags.contains(Flags::DIM);
+        let inverse = cell.flags.contains(Flags::INVERSE) || term.modes.reverse_video;
+
+        // Collect the run: consecutive cells with same style.
+        let run_start = col;
+        let mut run_end = col + 1;
+        while run_end < cols {
+            let c = row.cell(run_end);
+            if c.is_wide_spacer() {
+                run_end += 1;
+                continue;
+            }
+            let same = c.flags.contains(Flags::BOLD) == bold
+                && c.flags.contains(Flags::ITALIC) == italic
+                && c.flags.contains(Flags::DIM) == dim
+                && (c.flags.contains(Flags::INVERSE) || term.modes.reverse_video) == inverse
+                && c.fg == cell.fg;
+            if !same || c.c == ' ' {
+                break;
+            }
+            run_end += 1;
+        }
+
+        // Build run text + byte-offset→col map.
+        let mut text = String::new();
+        let mut byte_to_col: Vec<(usize, usize)> = Vec::new(); // (byte_off, col)
+        let mut c2 = run_start;
+        while c2 < run_end {
+            let c = row.cell(c2);
+            if c.is_wide_spacer() {
+                c2 += 1;
+                continue;
+            }
+            byte_to_col.push((text.len(), c2));
+            for ch2 in row.cluster_at(c2) {
+                text.push(ch2);
+            }
+            c2 += if c.is_wide_char() { 2 } else { 1 };
+        }
+        if text.is_empty() {
+            col = run_end;
+            continue;
+        }
+
+        // Resolve face for the run's first char (per-char fallback is
+        // applied below for uncovered chars).
+        let first_char = text.chars().next().unwrap_or(' ');
+        let Some(base_face) = fs.resolve_char(first_char, bold, italic) else {
+            col = run_end;
+            continue;
+        };
+
+        // Shape the run with the base face; chars not covered by the
+        // base face are shaped separately with their fallback face.
+        let shaped = fs.shape(base_face, &text);
+
+        // Foreground color for the run.
+        let mut fg_color = cell.fg;
+        let mut bg_color = cell.bg;
+        if inverse {
+            std::mem::swap(&mut fg_color, &mut bg_color);
+        }
+        // Selection foreground override.
+        if let Some((start, end)) = sel {
+            let p = koga_core::grid::Point::new(line, run_start);
+            if p >= start && p <= end {
+                if let Some(sf) = cfg.selection_foreground {
+                    fg_color = Color::Spec(sf);
+                }
+            }
+        }
+        let mut color = resolve_color(fg_color, cfg, term, true);
+        if dim {
+            color = color.with_alpha(color.a * cfg.dim_opacity);
+        }
+        if bold && cfg.bold_uses_bright_colors {
+            if let Color::Named(n) = fg_color {
+                if n < 8 {
+                    color = resolve_color(Color::Named(n + 8), cfg, term, true);
+                }
+            }
+        }
+
+        // Emit glyphs. Map each shaped glyph's cluster back to a cell.
+        let mut consumed_until_col = run_start;
+        for (i, sg) in shaped.iter().enumerate() {
+            let cluster = sg.cluster as usize;
+            // Find the cell for this cluster.
+            let cell_col = byte_to_col
+                .iter()
+                .rev()
+                .find(|(off, _)| *off <= cluster)
+                .map(|(_, c)| *c)
+                .unwrap_or(run_start);
+            if cell_col < consumed_until_col {
+                continue; // covered by a previous ligature glyph
+            }
+            // Next cluster boundary = end of this glyph's source text.
+            let next_cluster = shaped
+                .get(i + 1)
+                .map(|n| n.cluster as usize)
+                .unwrap_or(text.len());
+            let glyph_text_end_col = byte_to_col
+                .iter()
+                .rev()
+                .find(|(off, _)| *off < next_cluster)
+                .map(|(_, c)| *c)
+                .unwrap_or(cell_col);
+
+            // Resolve the face for this glyph's first char (fallback).
+            let ch_first = text[cluster..next_cluster.min(text.len())]
+                .chars()
+                .next()
+                .unwrap_or(' ');
+            let face_id = fs.resolve_char(ch_first, bold, italic).unwrap_or(base_face);
+
+            let Some(cached) = fs.rasterize(face_id, sg.glyph_id) else {
+                continue;
+            };
+            if cached.width == 0 || cached.height == 0 {
+                consumed_until_col = glyph_text_end_col.max(cell_col + 1);
+                continue;
+            }
+            emit_glyph(
+                scene, &cached, sg, cell_col, glyph_text_end_col, x_of(cell_col, pad_x, cw), y,
+                baseline, cw, color,
+            );
+            consumed_until_col = glyph_text_end_col.max(cell_col + 1);
+        }
+        col = run_end.max(consumed_until_col);
+        let _ = row_idx;
+    }
+}
+
+fn x_of(col: usize, pad_x: f32, cw: f32) -> f32 {
+    pad_x + col as f32 * cw
+}
+
+/// Emit one glyph quad. Position: cell-snapped x + shaping offset +
+/// bearing; y from baseline and fontdue's ymin semantics (ymin is the
+/// bitmap bottom relative to baseline, positive up).
+#[allow(clippy::too_many_arguments)]
+fn emit_glyph(
+    scene: &mut Scene,
+    cached: &CachedGlyph,
+    sg: &koga_text::ShapedGlyph,
+    cell_col: usize,
+    end_col: usize,
+    cell_x: f32,
+    cell_y: f32,
+    baseline: f32,
+    cw: f32,
+    color: Rgba,
+) {
+    let (u0, v0, u1, v1) = cached.uv_rect();
+    // Horizontal: snap to the cell, apply shaping offset and bearing.
+    let x = cell_x + sg.x_offset + cached.bearing_x;
+    // Vertical: fontdue ymin = distance from baseline to bitmap bottom
+    // (positive up). Bitmap top in screen coords (y down):
+    //   top = baseline_y - (ymin + height)
+    let baseline_y = cell_y + baseline;
+    let y = baseline_y - (cached.bearing_y + cached.height as f32) - sg.y_offset;
+    // Width: glyph bitmap width; for multi-cell ligatures the bitmap
+    // already spans the full ligature, so no scaling is needed.
+    let w = cached.width as f32;
+    let h = cached.height as f32;
+    let _ = (end_col, cw);
+    if cached.page == u32::MAX {
+        return;
+    }
+    scene.items.push(RenderItem::Glyph {
+        page: cached.page,
+        u0,
+        v0,
+        u1,
+        v1,
+        x,
+        y,
+        w,
+        h,
+        color,
+    });
+}
+
+/// Push underline decoration rects for a style.
+fn push_underline(
+    scene: &mut Scene,
+    style: UnderlineStyle,
+    x: f32,
+    y: f32,
+    w: f32,
+    ch: f32,
+    color: Rgba,
+) {
+    let thickness = (ch * 0.06).max(1.0);
+    let uy = y + ch * 0.92;
+    match style {
+        UnderlineStyle::None => {}
+        UnderlineStyle::Single => {
+            scene.items.push(RenderItem::Rect {
+                x,
+                y: uy,
+                w,
+                h: thickness,
+                color,
+            });
+        }
+        UnderlineStyle::Double => {
+            scene.items.push(RenderItem::Rect {
+                x,
+                y: uy - thickness * 2.0,
+                w,
+                h: thickness,
+                color,
+            });
+            scene.items.push(RenderItem::Rect {
+                x,
+                y: uy,
+                w,
+                h: thickness,
+                color,
+            });
+        }
+        UnderlineStyle::Dashed => {
+            let dash = w / 4.0;
+            let mut cx = x;
+            while cx < x + w {
+                let dw = dash.min(x + w - cx);
+                scene.items.push(RenderItem::Rect {
+                    x: cx,
+                    y: uy,
+                    w: dw * 0.6,
+                    h: thickness,
+                    color,
+                });
+                cx += dash;
+            }
+        }
+        UnderlineStyle::Dotted => {
+            let dot = thickness * 1.5;
+            let mut cx = x;
+            while cx < x + w {
+                scene.items.push(RenderItem::Rect {
+                    x: cx,
+                    y: uy,
+                    w: dot.min(x + w - cx),
+                    h: thickness,
+                    color,
+                });
+                cx += dot * 2.5;
+            }
+        }
+        UnderlineStyle::Curly => {
+            // Approximate a wave with short alternating rects.
+            let seg = (w / 8.0).max(2.0);
+            let amp = thickness * 1.5;
+            let mut cx = x;
+            let mut up = true;
+            while cx < x + w {
+                let sw = seg.min(x + w - cx);
+                let oy = if up { -amp } else { amp * 0.5 };
+                scene.items.push(RenderItem::Rect {
+                    x: cx,
+                    y: uy + oy,
+                    w: sw,
+                    h: thickness,
+                    color,
+                });
+                cx += sw;
+                up = !up;
+            }
+        }
+    }
+}
+
+/// Push the cursor rendering.
+#[allow(clippy::too_many_arguments)]
+fn push_cursor(
+    term: &Terminal,
+    cfg: &RenderConfig,
+    scene: &mut Scene,
+    cw: f32,
+    ch: f32,
+    pad_x: f32,
+    pad_y: f32,
+    time_seconds: f32,
+    focused: bool,
+) {
+    let cursor = term.cursor();
+    let style = if focused {
+        cursor.style
+    } else {
+        // Unfocused: hollow block.
+        CursorStyle::Block
+    };
+    // Blink: visible during the first half of each interval.
+    if cfg.cursor_blinking && style.blinking() {
+        let phase = (time_seconds * 2.0) % 2.0;
+        if phase >= 1.0 {
+            return;
+        }
+    }
+    let col = cursor.point.col;
+    let row = cursor.point.line.0.max(0) as usize;
+    if row >= term.rows() || col >= term.cols() {
+        return;
+    }
+    let x = pad_x + col as f32 * cw;
+    let y = pad_y + row as f32 * ch;
+    // Wide char under cursor occupies two cells.
+    let w = {
+        let row_ref = term.grid().screen_line(Line(row as isize));
+        if row_ref.cell(col).is_wide_char() {
+            cw * 2.0
+        } else {
+            cw
+        }
+    };
+    let color = Rgba::from_rgb(term.colors.cursor(), 1.0);
+    match style.shape() {
+        CursorStyle::Block | CursorStyle::BlinkingBlock => {
+            if focused {
+                scene.items.push(RenderItem::Rect {
+                    x,
+                    y,
+                    w,
+                    h: ch,
+                    color,
+                });
+            } else {
+                // Hollow: outline only.
+                let t = 1.5;
+                scene.items.push(RenderItem::Rect { x, y, w, h: t, color });
+                scene.items.push(RenderItem::Rect { x, y: y + ch - t, w, h: t, color });
+                scene.items.push(RenderItem::Rect { x, y, w: t, h: ch, color });
+                scene.items.push(RenderItem::Rect { x: x + w - t, y, w: t, h: ch, color });
+            }
+        }
+        CursorStyle::Underline | CursorStyle::BlinkingUnderline => {
+            scene.items.push(RenderItem::Rect {
+                x,
+                y: y + ch - 2.0,
+                w,
+                h: 2.0,
+                color,
+            });
+        }
+        CursorStyle::Beam | CursorStyle::BlinkingBeam => {
+            scene.items.push(RenderItem::Rect {
+                x,
+                y,
+                w: 2.0,
+                h: ch,
+                color,
+            });
+        }
+        CursorStyle::Hidden => {}
+    }
+}
+
+/// Push IME preedit text at the cursor position with an underline.
+fn push_ime(
+    term: &Terminal,
+    fs: &mut FontSystem,
+    cfg: &RenderConfig,
+    scene: &mut Scene,
+    ime: &ImeComposition,
+    cw: f32,
+    ch: f32,
+    pad_x: f32,
+    pad_y: f32,
+) {
+    let cursor = term.cursor();
+    let col = cursor.point.col;
+    let row = cursor.point.line.0.max(0) as usize;
+    if row >= term.rows() {
+        return;
+    }
+    let x0 = pad_x + col as f32 * cw;
+    let y = pad_y + row as f32 * ch;
+    let m = fs.metrics();
+    let color = Rgba::from_rgb(cfg.foreground, 1.0);
+
+    // Background band behind the composition.
+    let width = ime.preedit.chars().count() as f32 * cw;
+    scene.items.push(RenderItem::Rect {
+        x: x0,
+        y,
+        w: width.max(cw),
+        h: ch,
+        color: Rgba::from_rgb(cfg.background, 0.85),
+    });
+
+    // Draw preedit glyphs cell by cell (composition is transient; cell
+    // snapping keeps it simple and aligned).
+    let mut cx = x0;
+    for c in ime.preedit.chars() {
+        let Some(face) = fs.resolve_char(c, false, false) else {
+            cx += cw;
+            continue;
+        };
+        let gid = fs.face_glyph(face, c);
+        if let Some(cached) = fs.rasterize(face, gid) {
+            if cached.width > 0 && cached.height > 0 && cached.page != u32::MAX {
+                let (u0, v0, u1, v1) = cached.uv_rect();
+                let gx = cx + cached.bearing_x;
+                let gy = y + m.baseline - (cached.bearing_y + cached.height as f32);
+                scene.items.push(RenderItem::Glyph {
+                    page: cached.page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x: gx,
+                    y: gy,
+                    w: cached.width as f32,
+                    h: cached.height as f32,
+                    color,
+                });
+            }
+        }
+        cx += cw;
+    }
+    // Underline the whole composition.
+    scene.items.push(RenderItem::Rect {
+        x: x0,
+        y: y + ch - 2.0,
+        w: width.max(cw),
+        h: 1.5,
+        color,
+    });
+}
+
+#[cfg(test)]
+mod tests;

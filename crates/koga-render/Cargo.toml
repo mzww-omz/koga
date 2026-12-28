@@ -1,0 +1,10 @@
+[package]
+name = "koga-render"
+description = "koga shared render model: backend-agnostic scene built from terminal state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+koga-core = { path = "../koga-core" }
+koga-text = { path = "../koga-text" }

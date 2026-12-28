@@ -716,3 +716,67 @@ fn overwrite_clears_cluster_extras() {
     assert_eq!(row.cluster_at(0), vec!['a']);
     assert_eq!(row_text(&t, 0), "ab");
 }
+
+#[test]
+fn decstr_does_not_home_cursor() {
+    // Phase VII defect: soft_reset homed the cursor, so text printed after
+    // DECSTR overwrote earlier content. Verified via DSR probe: kitty and
+    // xterm both preserve the cursor position across DECSTR.
+    let mut t = term(80, 24);
+    type_str(&mut t, "AB");
+    t.set_mode_dec(7, false); // autowrap off (something DECSTR resets)
+    t.sgr(&[1, 31]);
+    t.soft_reset();
+    assert_eq!(t.cursor().point.col, 2, "DECSTR must not move the cursor");
+    assert_eq!(t.cursor().point.line.0, 0);
+    type_str(&mut t, "C");
+    assert_eq!(row_text(&t, 0), "ABC");
+}
+
+#[test]
+fn alt_1047_exit_carries_cursor_and_preserves_content() {
+    // Phase VII defect: leaving the alt screen via 1047 restored the
+    // primary cursor and cleared the alt screen. Both kitty and xterm
+    // carry the cursor position and preserve alt content (verified via
+    // DSR probes and screenshot diff).
+    let mut t = term(80, 24);
+    type_str(&mut t, "P1");
+    t.set_mode_dec(1047, true);
+    assert_eq!(t.cursor().point.col, 0, "alt enter homes (kitty behavior)");
+    type_str(&mut t, "ALT");
+    assert_eq!(t.cursor().point.col, 3);
+    t.set_mode_dec(1047, false);
+    assert_eq!(
+        t.cursor().point.col, 3,
+        "1047 exit must carry the cursor, not restore the primary one"
+    );
+    // Alt content persists across the switch.
+    t.set_mode_dec(1047, true);
+    assert_eq!(row_text(&t, 0), "ALT");
+}
+
+#[test]
+fn alt_1049_restores_cursor_on_exit() {
+    let mut t = term(80, 24);
+    type_str(&mut t, "P1");
+    t.set_mode_dec(1049, true);
+    type_str(&mut t, "ALT");
+    t.set_mode_dec(1049, false);
+    assert_eq!(t.cursor().point.col, 2, "1049 exit restores saved cursor");
+    assert_eq!(row_text(&t, 0), "P1", "primary content intact");
+}
+
+#[test]
+fn alt_1048_saves_and_restores_cursor_only() {
+    // kitty ignores 1048 entirely; xterm and koga implement the documented
+    // save/restore semantics (known reference difference, koga follows
+    // the xterm ctlseqs definition).
+    let mut t = term(80, 24);
+    type_str(&mut t, "P1");
+    t.set_mode_dec(1048, true);
+    t.goto(9, 9);
+    t.set_mode_dec(1048, false);
+    assert_eq!(t.cursor().point.col, 2);
+    assert_eq!(t.cursor().point.line.0, 0);
+    assert_eq!(t.active_grid_kind(), GridKind::Primary, "1048 never switches grids");
+}

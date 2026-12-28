@@ -499,17 +499,15 @@ impl Perform for Performer<'_> {
             0x0D => self.term.carriage_return(),      // CR
             0x0E => self.term.charsets.lock_shift(1), // SO -> G1
             0x0F => self.term.charsets.lock_shift(0), // SI -> G0
-            0x84 => self.term.linefeed(),             // IND
-            0x85 => {
-                // NEL
-                self.term.carriage_return();
-                self.term.linefeed();
-            }
-            0x88 => self.term.set_tabstop(),            // HTS
-            0x8D => self.term.reverse_linefeed(),       // RI
-            0x8E => self.term.charsets.single_shift(2), // SS2
-            0x8F => self.term.charsets.single_shift(3), // SS3
-            _ => {}                                     // CAN/SUB handled by parser; rest ignored
+            // 8-bit C1 controls (0x80..=0x9F) are NOT executed: in UTF-8
+            // mode these bytes are continuation bytes, and mature
+            // terminals (kitty drops them, xterm renders a placeholder)
+            // never execute them as controls. Executing them made any
+            // binary/latin-1 output jump the cursor or scroll the screen.
+            // (Phase VII defect, verified by DSR probe against kitty and
+            // xterm.) 7-bit equivalents (ESC D, ESC M, ...) still work.
+            0x80..=0x9F => {}
+            _ => {} // CAN/SUB handled by parser; rest ignored
         }
     }
 

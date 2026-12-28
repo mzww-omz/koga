@@ -9,7 +9,12 @@
 #   diff_shot            screenshot an X window by class
 
 _diff_src="${BASH_SOURCE[0]:-$0}"
-DIFF_ROOT="${DIFF_ROOT:-$(git -C "$(dirname "$_diff_src")" rev-parse --show-toplevel 2>/dev/null || cd "$(dirname "$_diff_src")/../.." && pwd)}"
+if [ -z "${DIFF_ROOT:-}" ]; then
+    DIFF_ROOT="$(git -C "$(dirname "$_diff_src")" rev-parse --show-toplevel 2>/dev/null)"
+    if [ -z "$DIFF_ROOT" ]; then
+        DIFF_ROOT="$(cd "$(dirname "$_diff_src")/../.." && pwd)"
+    fi
+fi
 DIFF_DISPLAY="${DIFF_DISPLAY:-:99}"
 DIFF_SOCK="${DIFF_SOCK:-/tmp/koga-diff-kitty.sock}"
 DIFF_KOGA="$DIFF_ROOT/target/release/koga"
@@ -56,8 +61,13 @@ diff_kitty_stop() {
 }
 
 # diff_kitty_gettext <extent> <outfile>
+# Uses --add-wrap-markers so wrapped (logical) lines can be split back into
+# physical lines by the comparator: kitty emits '\r' at wrap points and
+# '\r\n' at hard line ends. Note kitty also serializes HT-skipped blank
+# runs as literal '\t' (its internal tab-cell model); the comparator
+# decodes those per the fixture's tab-stop model.
 diff_kitty_gettext() {
-    kitty @ --to "unix:$DIFF_SOCK" get-text --extent "$1" >"$2" 2>/dev/null
+    kitty @ --to "unix:$DIFF_SOCK" get-text --extent "$1" --add-wrap-markers >"$2" 2>/dev/null
 }
 
 # diff_shot <x-window-id> <outfile>

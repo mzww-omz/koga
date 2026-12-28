@@ -17,6 +17,14 @@ use crate::unicode::{
     is_emoji_joinable, is_emoji_modifier, is_regional_indicator, is_zero_width, WidthPolicy,
 };
 
+/// Cursor handling when switching grids (see `switch_grid`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GridCursor {
+    Restore,
+    Home,
+    Carry,
+}
+
 /// Which grid is active.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GridKind {
@@ -1070,11 +1078,17 @@ impl Terminal {
         // Handle modes with side effects first.
         match mode {
             1049 => {
+                // Save cursor + switch to a cleared alternate screen on
+                // enter; restore the saved cursor on exit. Entering homes
+                // the cursor (kitty behavior; xterm preserves it — the
+                // difference is masked by the exit restore for
+                // well-behaved apps and recorded as a known reference
+                // difference).
                 if value {
                     self.save_cursor_primary();
-                    self.switch_grid(GridKind::Alternate, true);
+                    self.switch_grid(GridKind::Alternate, true, GridCursor::Home);
                 } else {
-                    self.switch_grid(GridKind::Primary, false);
+                    self.switch_grid(GridKind::Primary, false, GridCursor::Carry);
                     self.restore_cursor_primary();
                 }
                 self.modes.alt_screen = value;
@@ -1082,12 +1096,15 @@ impl Terminal {
                 return true;
             }
             1047 => {
+                // Pure buffer switch. Entering homes the cursor (kitty;
+                // xterm carries it — known reference difference). Exiting
+                // carries the cursor position and preserves the alternate
+                // screen content: both kitty and xterm verified to do
+                // exactly this (DSR probes + screenshot diff).
                 if value {
-                    self.switch_grid(GridKind::Alternate, false);
+                    self.switch_grid(GridKind::Alternate, false, GridCursor::Home);
                 } else {
-                    self.switch_grid(GridKind::Primary, false);
-                    // 1047 clears the alternate screen on reset.
-                    self.alt_grid.clear_screen();
+                    self.switch_grid(GridKind::Primary, false, GridCursor::Carry);
                 }
                 self.modes.alt_screen = value;
                 self.damage_all();
@@ -1153,7 +1170,13 @@ impl Terminal {
         }
     }
 
-    fn switch_grid(&mut self, kind: GridKind, clear: bool) {
+    /// How the cursor is treated when entering a grid.
+    ///
+    /// `Restore` brings back the cursor saved for that grid, `Home` moves
+    /// to the origin (kitty's alt-screen enter behavior), and `Carry`
+    /// keeps the current position across the switch (both kitty and xterm
+    /// do this when leaving the alternate screen via mode 1047).
+    fn switch_grid(&mut self, kind: GridKind, clear: bool, cursor: GridCursor) {
         if self.active == kind {
             if clear {
                 self.grid_mut().clear_screen();
@@ -1183,19 +1206,27 @@ impl Terminal {
         if clear {
             self.grid_mut().clear_screen();
         }
-        // Restore the cursor saved for the grid we are entering.
-        let saved = match kind {
-            GridKind::Primary => self.saved_cursor,
-            GridKind::Alternate => self.saved_cursor_alt,
-        };
-        if let Some(saved) = saved {
-            self.cursor = saved.cursor;
-            self.charsets = saved.charsets;
-            self.modes.origin = saved.origin;
-            self.pending_wrap = saved.pending_wrap;
-        } else {
-            self.cursor.point = Point::default();
-            self.pending_wrap = false;
+        match cursor {
+            GridCursor::Carry => {}
+            GridCursor::Home => {
+                self.cursor.point = Point::default();
+                self.pending_wrap = false;
+            }
+            GridCursor::Restore => {
+                let saved = match kind {
+                    GridKind::Primary => self.saved_cursor,
+                    GridKind::Alternate => self.saved_cursor_alt,
+                };
+                if let Some(saved) = saved {
+                    self.cursor = saved.cursor;
+                    self.charsets = saved.charsets;
+                    self.modes.origin = saved.origin;
+                    self.pending_wrap = saved.pending_wrap;
+                } else {
+                    self.cursor.point = Point::default();
+                    self.pending_wrap = false;
+                }
+            }
         }
         self.clamp_cursor();
         self.damage_all();
@@ -1396,7 +1427,8 @@ impl Terminal {
         self.scroll_region = None;
         self.pending_wrap = false;
         self.modes.origin = false;
-        self.goto(0, 0);
+        // DECSTR does not move the cursor (verified against kitty and
+        // xterm via DSR probes); it resets modes/rendition/margins only.
         self.damage_all();
     }
 
@@ -1553,6 +1585,12 @@ impl Terminal {
     /// Current text-area pixel size, if known.
     pub fn pixel_size(&self) -> Option<(u32, u32)> {
         self.pixel_size
+    }
+
+    /// Whether a wrap is pending (cursor at the right margin after
+    /// printing there). Part of the observable terminal state.
+    pub fn pending_wrap(&self) -> bool {
+        self.pending_wrap
     }
 
     /// Serialize the current pen (SGR) state as SGR parameters, for

@@ -158,10 +158,20 @@ fn nested_termination_edge_cases() {
 
 #[test]
 fn c1_controls_in_8bit_form() {
+    // Phase VII: 8-bit C1 bytes must NOT be executed as controls in UTF-8
+    // mode. Verified by DSR probe: kitty drops them silently, xterm
+    // renders a placeholder glyph; neither executes them. Previously koga
+    // executed 0x84 as IND, so any binary/latin-1 output moved the cursor.
     let mut p = Processor::new();
     let mut t = Terminal::new(80, 24, 100);
-    // 8-bit IND (0x84) acts as linefeed; like LF it does not CR.
     p.feed(&[b'a', 0x84, b'b'], &mut t);
+    // The C1 byte is dropped; 'b' follows 'a' on the same line.
+    assert_eq!(screen_line(&t, 0), "ab");
+    assert_eq!(screen_line(&t, 1), "");
+    // 7-bit equivalents still work.
+    let mut p = Processor::new();
+    let mut t = Terminal::new(80, 24, 100);
+    p.feed(b"a\x1bDb", &mut t); // ESC D = IND
     assert_eq!(screen_line(&t, 0), "a");
     assert_eq!(screen_line(&t, 1), " b");
 }

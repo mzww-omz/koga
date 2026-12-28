@@ -55,8 +55,8 @@ Expect no TX during preedit and one UTF-8 commit. Repeat during search,
 source switching, focus changes and paste. Check candidate position after
 resize and moving between monitors. Check forward Delete, Option, dead
 keys, Ctrl combinations, function keys, application cursors and keypad.
-The search bar currently removes a scalar per Backspace. Multi-scalar
-deletion and paste during composition need further work.
+Search Backspace now removes one grapheme. Paste during composition
+needs further work.
 
 ```sh
 export TERMINFO="$PWD/dist/terminfo"
@@ -93,7 +93,7 @@ Use a disposable repository and a test SSH host.
 | TERM | Removed memory lock, keypad Enter and flash claims. tic and registry checks passed. Full capability parity remains open. Install koga.ti on the target host. |
 | Keyboard | modifyOtherKeys level persists across reads. Kitty reports zero supported flags. Focus reports and synchronized redraw suppression added. Test rapid mode changes and timeout recovery live. |
 | Rendering | Fixed face-specific shaping, collection indices, conceal, fractional background edges and shared Metal resource overwrites. Native M5 scene passed. Multi-page atlas eviction, emoji, overlays, ligatures, other fonts, scaling and GL need pixel tests. |
-| Search | Bounded 256-row transfers, generation rejection and capped results. Continuous PTY output may restart scans indefinitely. Cross-wrap highlights still need per-row ranges. |
+| Search | Bounded 256-row transfers, generation rejection and capped results. Continuous PTY output may restart scans indefinitely. Wrapped matches use inclusive cell ranges. |
 | Lifecycle | macOS PTY tests hung in wait4 before draining output. Reading first resolved the hang. Large writes, child teardown and repeated windows need stress checks. |
 
 Reference material includes XTerm control sequences and Alacritty's

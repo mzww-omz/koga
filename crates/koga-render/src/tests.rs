@@ -416,3 +416,19 @@ fn concealed_cells_do_not_emit_glyphs() {
     let scene = build_scene(&t, &mut fs, &RenderConfig::default(), &view());
     assert_eq!(scene.glyph_count(), 1);
 }
+
+#[test]
+fn wrapped_search_highlights_both_rows() {
+    let Some(mut fs) = test_fs() else { return };
+    let mut t = Terminal::new(4, 3, 0);
+    type_str(&mut t, "abcdef");
+    let mut v = view();
+    v.search = Some(SearchView {
+        ranges: koga_core::search::find_all(t.grid(), "cde", false),
+        total: 1,
+        ..Default::default()
+    });
+    let cfg = RenderConfig::default();
+    let scene = build_scene(&t, &mut fs, &cfg, &v);
+    assert_eq!(scene.items.iter().filter(|item| matches!(item, RenderItem::Rect { color, .. } if *color == cfg.selection_background)).count(), 3);
+}

@@ -113,6 +113,7 @@ struct ColorFace {
 }
 
 /// Color bitmap table format of a face.
+#[cfg_attr(not(feature = "color-emoji"), allow(dead_code))]
 enum ColorSource {
     /// CBDT/CBLC (Noto Color Emoji, Segoe UI Emoji).
     Cbdt(cbdt::CblcStrike),

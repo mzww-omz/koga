@@ -305,9 +305,8 @@ pub struct TabBar {
 /// Search overlay state: match highlights plus the minimal search bar.
 #[derive(Clone, Debug, Default)]
 pub struct SearchView {
-    /// Match ranges as (line, start_col, end_col inclusive), sorted by
-    /// line then column. Bounded by the app (result cap).
-    pub ranges: Vec<(koga_core::grid::Line, u16, u16)>,
+    /// Inclusive cell ranges in screen order, including wrapped matches.
+    pub ranges: Vec<koga_core::search::Match>,
     /// Index into `ranges` of the current match (drawn brighter).
     pub current: Option<usize>,
     /// The query text shown in the bar.
@@ -437,8 +436,8 @@ pub fn build_scene(
     );
     let ranges_for = |line: koga_core::grid::Line| -> (usize, usize) {
         let Some(sv) = search else { return (0, 0) };
-        let lo = sv.ranges.partition_point(|(l, _, _)| *l < line);
-        let hi = sv.ranges.partition_point(|(l, _, _)| *l <= line);
+        let lo = sv.ranges.partition_point(|m| m.end.line < line);
+        let hi = sv.ranges.partition_point(|m| m.start.line <= line);
         (lo, hi)
     };
 
@@ -496,8 +495,9 @@ pub fn build_scene(
             // Search match highlight.
             if mlo < mhi {
                 if let Some(sv) = search {
-                    for (i, (_, c0, c1)) in sv.ranges[mlo..mhi].iter().enumerate() {
-                        if col >= *c0 as usize && col <= *c1 as usize {
+                    for (i, hit) in sv.ranges[mlo..mhi].iter().enumerate() {
+                        let point = koga_core::Point::new(line, col);
+                        if point >= hit.start && point <= hit.end {
                             scene.items.push(RenderItem::Rect {
                                 x,
                                 y,

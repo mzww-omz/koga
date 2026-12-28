@@ -1415,7 +1415,9 @@ impl App {
                 {
                     let tab = &mut self.tabs[self.active];
                     if let Some(s) = &mut tab.search {
-                        s.query.pop();
+                        if let Some((last, _)) = tab.term.width_policy().segment(&s.query).last() {
+                            s.query.truncate(s.query.len() - last.len());
+                        }
                     }
                 }
                 self.run_search();
@@ -1516,11 +1518,7 @@ impl App {
     fn search_view(&self) -> Option<koga_render::SearchView> {
         let s = self.tabs[self.active].search.as_ref()?;
         Some(koga_render::SearchView {
-            ranges: s
-                .matches
-                .iter()
-                .map(|m| (m.start.line, m.start.col as u16, m.end.col as u16))
-                .collect(),
+            ranges: s.matches.clone(),
             current: s.current,
             query: s.query.clone(),
             total: s.matches.len(),

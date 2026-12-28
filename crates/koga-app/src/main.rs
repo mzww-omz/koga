@@ -162,6 +162,7 @@ fn real_main() -> Result<u8, String> {
     if !headless {
         let opts = koga_gui::GuiOptions {
             config: config.clone(),
+            config_path: config_path.clone(),
             command,
             cwd: working_dir,
             smoke_test_duration: smoke_duration,

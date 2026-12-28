@@ -81,6 +81,8 @@ pub struct FontSystem {
     pub cache: GlyphCache,
     px_size: f32,
     line_height: f32,
+    /// Extra pixels added to each cell's advance (config font.letter_spacing).
+    letter_spacing: f32,
     metrics: Metrics,
     ligatures: bool,
 }
@@ -100,6 +102,7 @@ impl FontSystem {
             cache: GlyphCache::new(),
             px_size,
             line_height,
+            letter_spacing: 0.0,
             metrics: Metrics {
                 cell_width: 8.0,
                 cell_height: 16.0,
@@ -133,6 +136,20 @@ impl FontSystem {
 
     pub fn px_size(&self) -> f32 {
         self.px_size
+    }
+
+    /// Set extra per-cell advance in pixels. Glyph bitmaps are unaffected
+    /// (positions snap to cells), so the raster cache stays valid.
+    pub fn set_letter_spacing(&mut self, px: f32) {
+        if (px - self.letter_spacing).abs() < 0.001 {
+            return;
+        }
+        self.letter_spacing = px;
+        self.recompute_metrics();
+    }
+
+    pub fn letter_spacing(&self) -> f32 {
+        self.letter_spacing
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -298,7 +315,7 @@ impl FontSystem {
         let content_height = ascent - descent;
         let top_pad = (cell_height - content_height) / 2.0;
         self.metrics = Metrics {
-            cell_width: advance.max(1.0),
+            cell_width: (advance + self.letter_spacing).max(1.0),
             cell_height,
             baseline: top_pad + ascent,
             px_size: px,

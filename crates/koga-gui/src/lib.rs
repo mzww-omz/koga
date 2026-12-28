@@ -63,12 +63,16 @@ enum UserEvent {
     ChildExited(u64),
     /// Cursor blink tick.
     Blink,
+    /// The config file changed on disk (hot reload).
+    ConfigReload,
 }
 
 /// GUI launch options.
 #[derive(Clone, Debug)]
 pub struct GuiOptions {
     pub config: Config,
+    /// Path the config was loaded from (for hot reload). Empty = no reload.
+    pub config_path: std::path::PathBuf,
     pub command: Option<Vec<String>>,
     pub cwd: Option<PathBuf>,
     /// Run for this long then exit (smoke tests under Xvfb). None = run
@@ -84,6 +88,7 @@ impl Default for GuiOptions {
     fn default() -> Self {
         GuiOptions {
             config: Config::default(),
+            config_path: std::path::PathBuf::new(),
             command: None,
             cwd: None,
             smoke_test_duration: None,
@@ -190,6 +195,8 @@ struct App {
     active: usize,
     next_tab_id: u64,
     proxy: EventLoopProxy<UserEvent>,
+    /// Config file path for hot reload (empty = disabled).
+    config_path: std::path::PathBuf,
     /// cwd inherited by newly created tabs (the app's initial cwd;
     /// per-tab cwd tracking via OSC 7 is future work).
     spawn_cwd: Option<PathBuf>,
@@ -327,6 +334,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         cfg.font.line_height,
     );
     fs.set_ligatures(cfg.font.ligatures);
+    fs.set_letter_spacing(cfg.font.letter_spacing * scale_factor as f32);
     let metrics = fs.metrics();
     let pad_x = cfg.window.padding[0] * scale_factor as f32;
     let pad_y = cfg.window.padding[1] * scale_factor as f32;
@@ -377,6 +385,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         active: 0,
         next_tab_id: 2,
         proxy: proxy.clone(),
+        config_path: options.config_path.clone(),
         spawn_cwd: options.cwd.clone(),
         quit: false,
         modifiers: ModifiersState::empty(),
@@ -401,6 +410,30 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
             break;
         }
     });
+
+    // Config hot-reload watcher: polls the file mtime (no inotify
+    // dependency; 500ms granularity is imperceptible for config edits).
+    if !options.config_path.as_os_str().is_empty() {
+        let path = options.config_path.clone();
+        let proxy_cfg = proxy.clone();
+        std::thread::spawn(move || {
+            let mut last = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok();
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let now = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok();
+                if now != last {
+                    last = now;
+                    if proxy_cfg.send_event(UserEvent::ConfigReload).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
 
     event_loop
         .run(move |event, elwt| {
@@ -429,6 +462,9 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                 }
                 Event::UserEvent(UserEvent::ChildExited(tab_id)) => {
                     app.close_tab_by_id(tab_id);
+                }
+                Event::UserEvent(UserEvent::ConfigReload) => {
+                    app.reload_config();
                 }
                 Event::UserEvent(UserEvent::Blink) => {
                     let tab = &app.tabs[app.active];
@@ -745,6 +781,8 @@ impl App {
         let px = self.config.font.size * scale as f32 * (96.0 / 72.0);
         self.base_px_size = px;
         self.fs.set_px_size(px);
+        self.fs
+            .set_letter_spacing(self.config.font.letter_spacing * scale as f32);
         self.render_cfg = make_render_config(&self.config, scale);
         for tab in &mut self.tabs {
             tab.dirty = true;
@@ -801,6 +839,52 @@ impl App {
         let pos = PhysicalPosition::new(x as f64, y as f64);
         let size = PhysicalSize::new(m.cell_width as f64, m.cell_height as f64);
         let _ = self.window.set_ime_cursor_area(pos, size);
+    }
+
+    /// Hot-reload the TOML config from disk. Shell sessions, terminal
+    /// state, scrollback and selection are NOT touched; only appearance
+    /// and font metrics are re-applied. Invalid configs are reported and
+    /// the previous config stays active.
+    fn reload_config(&mut self) {
+        let path = self.config_path.clone();
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        match koga_config::Config::load(&path) {
+            Ok(new_cfg) => {
+                let font_changed = new_cfg.font != self.config.font;
+                self.config = new_cfg;
+                let scale = self.window.scale_factor();
+                self.scale_factor = scale;
+                if font_changed {
+                    // Rebuild the font system (family/size/fallback may
+                    // have changed); glyph cache starts fresh.
+                    let px = self.config.font.size * scale as f32 * (96.0 / 72.0);
+                    let mut fs = FontSystem::new(
+                        &self.config.font.family,
+                        &self.config.font.fallback,
+                        px,
+                        self.config.font.line_height,
+                    );
+                    fs.set_ligatures(self.config.font.ligatures);
+                    fs.set_letter_spacing(self.config.font.letter_spacing * scale as f32);
+                    self.fs = fs;
+                    self.base_px_size = px;
+                }
+                self.render_cfg = make_render_config(&self.config, scale);
+                for tab in &mut self.tabs {
+                    self.config.apply_colors(&mut tab.term);
+                    tab.dirty = true;
+                }
+                // Cell metrics may have changed; re-derive the grid.
+                let size = self.window.inner_size();
+                self.resize(size);
+                eprintln!("koga: config reloaded from {}", path.display());
+            }
+            Err(e) => {
+                eprintln!("koga: config reload failed (keeping previous): {e}");
+            }
+        }
     }
 
     fn take_screenshot(&mut self) {

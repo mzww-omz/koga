@@ -247,3 +247,48 @@ mod emoji_clusters {
         );
     }
 }
+
+
+/// Phase VII regression: generic family aliases must resolve through the
+/// system fontconfig (the authority every reference terminal uses), not
+/// fontdb's internal pick. Verified against `fc-match` itself.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn monospace_resolves_like_fontconfig() {
+    let Ok(out) = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", "monospace"])
+        .output()
+    else {
+        // No fontconfig on this system: nothing to compare against.
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let expected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let resolved = crate::fontconfig::resolve("monospace", false, false)
+        .expect("fontconfig must resolve the generic monospace alias");
+    assert_eq!(
+        resolved.file.to_string_lossy(),
+        expected,
+        "koga must resolve 'monospace' exactly like fc-match"
+    );
+}
+
+/// Specific unknown families must NOT silently substitute (fallback
+/// chain semantics), while generic aliases always resolve.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn specific_unknown_family_returns_none() {
+    if std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", "monospace"])
+        .output()
+        .map(|o| !o.status.success())
+        .unwrap_or(true)
+    {
+        return; // no fontconfig
+    }
+    assert!(crate::fontconfig::resolve("KogaNoSuchFamilyXYZ123", false, false).is_none());
+    assert!(crate::fontconfig::resolve("monospace", false, false).is_some());
+    assert!(crate::fontconfig::resolve("serif", true, true).is_some());
+}

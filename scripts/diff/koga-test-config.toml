@@ -4,6 +4,7 @@
 [window]
 columns = 80
 lines = 24
+padding = [0.0, 0.0]
 
 [terminal]
 term = "xterm-256color"

@@ -211,6 +211,8 @@ fn real_main() -> Result<u8, String> {
             config_path: config_path.clone(),
             command,
             cwd: working_dir,
+            cols: cols_override.unwrap_or(config.window.columns),
+            rows: rows_override.unwrap_or(config.window.lines),
             smoke_test_duration: smoke_duration,
             screenshot_path: screenshot,
             smoke_script,

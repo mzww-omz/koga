@@ -25,6 +25,8 @@ use fontdb::{Database, Family, Query, Style, Weight};
 
 pub mod atlas;
 pub mod cbdt;
+#[cfg(all(unix, not(target_os = "macos")))]
+pub mod fontconfig;
 pub mod sbix;
 pub mod shape;
 
@@ -226,6 +228,19 @@ impl FontSystem {
         if let Some(id) = self.face_index.get(&key) {
             return Some(*id);
         }
+        // Platform font-configuration authority first: on Linux/FreeBSD
+        // ask fontconfig (the same resolution kitty/alacritty/wezterm
+        // use) so generic aliases ("monospace") and user fontconfig
+        // configuration are honored. Falls back to fontdb below when
+        // fontconfig is unavailable or the family is unknown to it.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(resolved) = fontconfig::resolve(family, bold, italic) {
+            if let Some(id) =
+                self.load_face_file(&resolved.file, resolved.index, &resolved.family, family, bold, italic)
+            {
+                return Some(id);
+            }
+        }
         let query = Query {
             families: &[Family::Name(family), Family::Monospace, Family::SansSerif],
             weight: if bold { Weight::BOLD } else { Weight::NORMAL },
@@ -242,8 +257,14 @@ impl FontSystem {
             (data.to_vec(), index, fam)
         })?;
         let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
-        let fontdue =
-            fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default()).ok()?;
+        let fontdue = fontdue::Font::from_bytes(
+            data.clone(),
+            fontdue::FontSettings {
+                collection_index: index,
+                ..fontdue::FontSettings::default()
+            },
+        )
+        .ok()?;
         let face_id = self.faces.len();
         self.faces.push(Face {
             id: face_id,
@@ -251,6 +272,50 @@ impl FontSystem {
                 family.to_string()
             } else {
                 face_family
+            },
+            bold,
+            italic,
+            data,
+            index,
+            fontdue,
+        });
+        self.face_index.insert(key, face_id);
+        Some(face_id)
+    }
+
+    /// Load a face directly from a font file (used by the fontconfig
+    /// resolution path). `index` selects the face within .ttc
+    /// collections. Returns None when the file cannot be parsed.
+    #[allow(clippy::too_many_arguments)]
+    fn load_face_file(
+        &mut self,
+        file: &std::path::Path,
+        index: u32,
+        face_family: &str,
+        request_family: &str,
+        bold: bool,
+        italic: bool,
+    ) -> Option<FaceId> {
+        let key = (request_family.to_string(), bold, italic);
+        if let Some(id) = self.face_index.get(&key) {
+            return Some(*id);
+        }
+        let data: Arc<[u8]> = Arc::from(std::fs::read(file).ok()?.into_boxed_slice());
+        let fontdue = fontdue::Font::from_bytes(
+            data.clone(),
+            fontdue::FontSettings {
+                collection_index: index,
+                ..fontdue::FontSettings::default()
+            },
+        )
+        .ok()?;
+        let face_id = self.faces.len();
+        self.faces.push(Face {
+            id: face_id,
+            family: if face_family.is_empty() {
+                request_family.to_string()
+            } else {
+                face_family.to_string()
             },
             bold,
             italic,
@@ -325,9 +390,13 @@ impl FontSystem {
                 });
                 if let Some(Some((data, index, fam))) = loaded {
                     let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
-                    if let Ok(fontdue) =
-                        fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default())
-                    {
+                    if let Ok(fontdue) = fontdue::Font::from_bytes(
+                        data.clone(),
+                        fontdue::FontSettings {
+                            collection_index: index,
+                            ..fontdue::FontSettings::default()
+                        },
+                    ) {
                         let face_id = self.faces.len();
                         self.faces.push(Face {
                             id: face_id,

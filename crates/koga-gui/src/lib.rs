@@ -75,6 +75,10 @@ pub struct GuiOptions {
     pub config: Config,
     /// Path the config was loaded from (for hot reload). Empty = no reload.
     pub config_path: std::path::PathBuf,
+    /// Requested grid geometry (CLI --cols/--rows or config window.columns/
+    /// lines). The window is sized so the grid is exactly this many cells.
+    pub cols: u16,
+    pub rows: u16,
     pub command: Option<Vec<String>>,
     pub cwd: Option<PathBuf>,
     /// Run for this long then exit (smoke tests under Xvfb). None = run
@@ -91,6 +95,8 @@ impl Default for GuiOptions {
         GuiOptions {
             config: Config::default(),
             config_path: std::path::PathBuf::new(),
+            cols: 80,
+            rows: 24,
             command: None,
             cwd: None,
             smoke_test_duration: None,
@@ -256,8 +262,11 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     let proxy = event_loop.create_proxy();
 
     let cfg = &options.config;
-    let width = 80u32 * 10 + 8;
-    let height = 24u32 * 20 + 8;
+    // Provisional size only; replaced with a metrics-exact size once the
+    // font system is up (below). Derived from the requested geometry so
+    // the window never shows a wrong size even for a moment.
+    let width = options.cols as u32 * 10 + 8;
+    let height = options.rows as u32 * 20 + 8;
 
     let window_builder = WindowBuilder::new()
         .with_title("koga")
@@ -390,8 +399,34 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     );
     let pad_x = cfg.window.padding[0] * scale_factor as f32;
     let pad_y = cfg.window.padding[1] * scale_factor as f32;
-    let cols = ((size.width as f32 - pad_x * 2.0) / metrics.cell_width).max(2.0) as usize;
-    let rows = ((size.height as f32 - pad_y * 2.0) / metrics.cell_height).max(1.0) as usize;
+    // Tab bar height at startup (single tab), matching App::tab_bar_height.
+    let bar_h = if cfg.tabs.hide_when_single {
+        0.0
+    } else {
+        metrics.cell_height + 4.0
+    };
+    // Size the window so the grid is exactly the requested geometry:
+    // cols*cell + padding (+ tab bar). Font metrics are in physical
+    // pixels, so request a physical size. Ceil guarantees the grid
+    // computation below — and the resize event that follows — yields
+    // exactly cols x rows (cell >= 1px keeps the floor exact).
+    let target_w = (options.cols as f32 * metrics.cell_width + pad_x * 2.0).ceil() as u32;
+    let target_h =
+        (options.rows as f32 * metrics.cell_height + pad_y * 2.0 + bar_h).ceil() as u32;
+    if size.width != target_w || size.height != target_h {
+        diag!(
+            "resize window to fit {}x{} grid: {}x{} -> {}x{}",
+            options.cols,
+            options.rows,
+            size.width,
+            size.height,
+            target_w,
+            target_h
+        );
+        let _ = window.request_inner_size(PhysicalSize::new(target_w, target_h));
+    }
+    let cols = ((target_w as f32 - pad_x * 2.0) / metrics.cell_width).max(2.0) as usize;
+    let rows = ((target_h as f32 - pad_y * 2.0 - bar_h) / metrics.cell_height).max(1.0) as usize;
 
     let mut render_cfg = make_render_config(cfg, scale_factor);
     let background_image = load_background_image(cfg, scale_factor, 1);

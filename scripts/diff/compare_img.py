@@ -63,6 +63,17 @@ def estimate_bg(cell):
     return colors[counts.argmax()]
 
 
+def resize_cell(cell, target_h, target_w):
+    """Resize a cell image to (target_h, target_w) for cross-renderer
+    comparison (different fonts produce different cell pixel sizes)."""
+    h, w, _ = cell.shape
+    if (h, w) == (target_h, target_w):
+        return cell
+    img = Image.fromarray(cell.astype(np.uint8))
+    img = img.resize((target_w, target_h), Image.BILINEAR)
+    return np.asarray(img).astype(np.int16)
+
+
 def classify(ref_cell, koga_cell, tol):
     ref_bg = estimate_bg(ref_cell)
     koga_bg = estimate_bg(koga_cell)
@@ -123,20 +134,33 @@ def main():
 
     ref = load_rgb(args.ref)
     koga = load_rgb(args.koga)
-    if ref.shape != koga.shape:
-        print(f"SIZE-MISMATCH ref{ref.shape} koga{koga.shape}")
-        return 2
 
+    # Each renderer may produce different window pixel sizes; compare at
+    # the cell-grid level, resizing koga's cells to the reference cell
+    # size before classification.
     ref_grid, cw, ch = cell_grid(ref, args.cols, args.rows,
                                  args.cell_w, args.cell_h,
                                  args.pad_x, args.pad_y)
-    koga_grid, _, _ = cell_grid(koga, args.cols, args.rows,
-                                args.cell_w, args.cell_h,
-                                args.pad_x, args.pad_y)
+    koga_grid, kw, kh = cell_grid(koga, args.cols, args.rows,
+                                  args.cell_w, args.cell_h,
+                                  args.pad_x, args.pad_y)
+    if (kw, kh) != (cw, ch):
+        koga_grid = np.stack([
+            np.stack([resize_cell(koga_grid[r, c], ch, cw)
+                      for c in range(args.cols)])
+            for r in range(args.rows)
+        ])
 
     counts = {}
     details = []
-    diff_img = np.abs(ref - koga).astype(np.uint8)
+    # Pixel-level diff image requires equal shapes; pad the smaller.
+    h = max(ref.shape[0], koga.shape[0])
+    w = max(ref.shape[1], koga.shape[1])
+    ref_p = np.zeros((h, w, 3), dtype=np.int16)
+    koga_p = np.zeros((h, w, 3), dtype=np.int16)
+    ref_p[:ref.shape[0], :ref.shape[1]] = ref
+    koga_p[:koga.shape[0], :koga.shape[1]] = koga
+    diff_img = np.abs(ref_p - koga_p).astype(np.uint8)
     for r in range(args.rows):
         for c in range(args.cols):
             cls, magnitude = classify(ref_grid[r, c], koga_grid[r, c],
@@ -154,7 +178,10 @@ def main():
         "koga": args.koga,
         "cols": args.cols,
         "rows": args.rows,
-        "cell": [cw, ch],
+        "cell_ref": [cw, ch],
+        "cell_koga": [kw, kh],
+        "ref_shape": list(ref.shape),
+        "koga_shape": list(koga.shape),
         "tolerance": args.tolerance,
         "semantic_differences": counts,
         "total_semantic_cells": sum(counts.values()),

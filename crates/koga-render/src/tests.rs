@@ -18,6 +18,9 @@ use koga_core::selection::{Selection, SelectionKind};
 const DEJAVU: &str = "DejaVu Sans Mono";
 
 fn test_fs() -> Option<FontSystem> {
+    if cfg!(target_os = "macos") {
+        return Some(FontSystem::new("Menlo", &[], 16.0, 1.0));
+    }
     if !std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf").exists() {
         eprintln!("skipping: DejaVu Sans Mono not installed");
         return None;

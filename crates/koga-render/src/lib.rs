@@ -457,8 +457,9 @@ pub fn build_scene(
             if cell.is_wide_spacer() {
                 continue;
             }
-            let x = pad_x + col as f32 * cw;
-            let w = if cell.is_wide_char() { cw * 2.0 } else { cw };
+            let x = (pad_x + col as f32 * cw).round();
+            let end = col + if cell.is_wide_char() { 2 } else { 1 };
+            let w = (pad_x + end as f32 * cw).round() - x;
 
             // Background color (with inverse video swap).
             let mut bg = cell.bg;
@@ -1045,7 +1046,7 @@ fn build_row_glyphs(
     let mut col = 0usize;
     while col < cols {
         let cell = row.cell(col);
-        if cell.is_wide_spacer() || cell.c == ' ' {
+        if cell.is_wide_spacer() || cell.c == ' ' || cell.flags.contains(Flags::HIDDEN) {
             col += 1;
             continue;
         }
@@ -1081,6 +1082,10 @@ fn build_row_glyphs(
         let inverse = cell.flags.contains(Flags::INVERSE) || term.modes.reverse_video;
 
         // Collect the run: consecutive cells with same style.
+        let Some(base_face) = fs.resolve_char(cell.c, bold, italic) else {
+            col += 1;
+            continue;
+        };
         let run_start = col;
         let mut run_end = col + 1;
         while run_end < cols {
@@ -1101,7 +1106,12 @@ fn build_row_glyphs(
                 && c.flags.contains(Flags::DIM) == dim
                 && (c.flags.contains(Flags::INVERSE) || term.modes.reverse_video) == inverse
                 && c.fg == cell.fg;
-            if !same || c.c == ' ' {
+            if !same
+                || c.c == ' '
+                || c.flags.contains(Flags::HIDDEN)
+                || (inverse && c.bg != cell.bg)
+                || fs.resolve_char(c.c, bold, italic) != Some(base_face)
+            {
                 break;
             }
             run_end += 1;
@@ -1128,16 +1138,6 @@ fn build_row_glyphs(
             continue;
         }
 
-        // Resolve face for the run's first char (per-char fallback is
-        // applied below for uncovered chars).
-        let first_char = text.chars().next().unwrap_or(' ');
-        let Some(base_face) = fs.resolve_char(first_char, bold, italic) else {
-            col = run_end;
-            continue;
-        };
-
-        // Shape the run with the base face; chars not covered by the
-        // base face are shaped separately with their fallback face.
         let shaped = fs.shape(base_face, &text);
 
         // Foreground color for the run.
@@ -1178,9 +1178,7 @@ fn build_row_glyphs(
                 .find(|(off, _)| *off <= cluster)
                 .map(|(_, c)| *c)
                 .unwrap_or(run_start);
-            if cell_col < consumed_until_col {
-                continue; // covered by a previous ligature glyph
-            }
+
             // Next cluster boundary = end of this glyph's source text.
             let next_cluster = shaped
                 .get(i + 1)
@@ -1193,14 +1191,7 @@ fn build_row_glyphs(
                 .map(|(_, c)| *c)
                 .unwrap_or(cell_col);
 
-            // Resolve the face for this glyph's first char (fallback).
-            let ch_first = text[cluster..next_cluster.min(text.len())]
-                .chars()
-                .next()
-                .unwrap_or(' ');
-            let face_id = fs.resolve_char(ch_first, bold, italic).unwrap_or(base_face);
-
-            let Some(cached) = fs.rasterize(face_id, sg.glyph_id) else {
+            let Some(cached) = fs.rasterize(base_face, sg.glyph_id) else {
                 continue;
             };
             if cached.width == 0 || cached.height == 0 {

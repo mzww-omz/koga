@@ -242,8 +242,14 @@ impl FontSystem {
             (data.to_vec(), index, fam)
         })?;
         let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
-        let fontdue =
-            fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default()).ok()?;
+        let fontdue = fontdue::Font::from_bytes(
+            data.clone(),
+            fontdue::FontSettings {
+                collection_index: index,
+                ..Default::default()
+            },
+        )
+        .ok()?;
         let face_id = self.faces.len();
         self.faces.push(Face {
             id: face_id,
@@ -325,9 +331,13 @@ impl FontSystem {
                 });
                 if let Some(Some((data, index, fam))) = loaded {
                     let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
-                    if let Ok(fontdue) =
-                        fontdue::Font::from_bytes(data.clone(), fontdue::FontSettings::default())
-                    {
+                    if let Ok(fontdue) = fontdue::Font::from_bytes(
+                        data.clone(),
+                        fontdue::FontSettings {
+                            collection_index: index,
+                            ..Default::default()
+                        },
+                    ) {
                         let face_id = self.faces.len();
                         self.faces.push(Face {
                             id: face_id,
@@ -338,7 +348,7 @@ impl FontSystem {
                             index,
                             fontdue,
                         });
-                        self.face_index.insert((fam, bold, italic), face_id);
+
                         result = Some(face_id);
                         break;
                     }

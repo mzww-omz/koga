@@ -90,6 +90,13 @@ impl Scanner {
                 if cell.is_wide_spacer() {
                     continue;
                 }
+                if !self.insensitive && row.extras().is_empty() {
+                    self.points.extend(std::iter::repeat_n(
+                        Point::new(line, col),
+                        cell.c.len_utf8(),
+                    ));
+                    continue;
+                }
                 for ch in row.cluster_at(col) {
                     let len = if self.insensitive {
                         ch.to_lowercase().map(char::len_utf8).sum()

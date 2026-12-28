@@ -61,11 +61,11 @@ fn real_main() -> Result<u8, String> {
     let mut working_dir: Option<std::path::PathBuf> = None;
     let mut command: Option<Vec<String>> = None;
     let mut headless = false;
-    #[allow(unused_variables, unused_assignments)]
+    #[cfg(feature = "gui")]
     let mut smoke_duration: Option<std::time::Duration> = None;
-    #[allow(unused_variables, unused_assignments)]
+    #[cfg(feature = "gui")]
     let mut screenshot: Option<std::path::PathBuf> = None;
-    #[allow(unused_variables, unused_assignments)]
+    #[cfg(feature = "gui")]
     let mut smoke_script: Option<String> = None;
     let mut i = 0;
 
@@ -127,6 +127,7 @@ fn real_main() -> Result<u8, String> {
                 return Ok(0);
             }
             "--headless" => headless = true,
+            #[cfg(feature = "gui")]
             "--smoke-test" => {
                 i += 1;
                 let secs: u64 = args
@@ -136,12 +137,14 @@ fn real_main() -> Result<u8, String> {
                     .map_err(|_| "--smoke-test requires a number of seconds")?;
                 smoke_duration = Some(std::time::Duration::from_secs(secs));
             }
+            #[cfg(feature = "gui")]
             "--screenshot" => {
                 i += 1;
                 screenshot = Some(std::path::PathBuf::from(
                     args.get(i).ok_or("--screenshot requires a path")?,
                 ));
             }
+            #[cfg(feature = "gui")]
             "--smoke-script" => {
                 i += 1;
                 smoke_script = Some(

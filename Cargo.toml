@@ -10,6 +10,7 @@ members = [
     "crates/koga-input",
     "crates/koga-text",
     "crates/koga-render",
+    "crates/koga-render-gl",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ fontdb = "0.23"
 fontdue = "0.9"
 rustybuzz = "0.20"
 ttf-parser = "0.25"
+glow = "0.13"
 
 [profile.release]
 lto = "thin"

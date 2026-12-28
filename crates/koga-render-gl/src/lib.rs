@@ -1,0 +1,521 @@
+//! # koga-render-gl
+//!
+//! OpenGL backend for the shared render model. Targets **OpenGL 3.3
+//! core** (GLSL 330): VAOs, VBOs, R8 textures, instancing-free batched
+//! quads. Rationale for 3.3: it is the newest version supported by
+//! Mesa llvmpipe (software rendering, used in VMs/CI), Intel HD 4000-era
+//! hardware, and virtually every GPU from the last 15 years — while
+//! still providing everything this renderer needs. No compute shaders,
+//! no bindless, no extensions required.
+//!
+//! Rendering strategy per frame:
+//! - One draw call for all solid rects (single interleaved VBO).
+//! - One draw call per glyph atlas page (usually exactly one).
+//! - Atlas textures uploaded only when a page's generation changes
+//!   (new glyphs rasterized or page evicted).
+//! - Alpha blending: `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`.
+//!
+//! The renderer is event-driven by construction: `render()` is only
+//! called when the app has damage; nothing runs on a fixed FPS loop.
+
+use glow::HasContext;
+use koga_render::{RenderItem, Rgba, Scene};
+use koga_text::FontSystem;
+
+/// Minimum GL version this backend requires (documented rationale above).
+pub const MIN_GL_MAJOR: u8 = 3;
+pub const MIN_GL_MINOR: u8 = 3;
+
+const RECT_VS: &str = r#"#version 330 core
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec4 a_color;
+uniform vec2 u_screen;
+out vec4 v_color;
+void main() {
+    vec2 clip = vec2(a_pos.x / u_screen.x * 2.0 - 1.0,
+                     1.0 - a_pos.y / u_screen.y * 2.0);
+    gl_Position = vec4(clip, 0.0, 1.0);
+    v_color = a_color;
+}
+"#;
+
+const RECT_FS: &str = r#"#version 330 core
+in vec4 v_color;
+out vec4 out_color;
+void main() {
+    out_color = v_color;
+}
+"#;
+
+const GLYPH_VS: &str = r#"#version 330 core
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+uniform vec2 u_screen;
+uniform vec2 u_atlas_size;
+out vec2 v_uv;
+out vec4 v_color;
+void main() {
+    vec2 clip = vec2(a_pos.x / u_screen.x * 2.0 - 1.0,
+                     1.0 - a_pos.y / u_screen.y * 2.0);
+    gl_Position = vec4(clip, 0.0, 1.0);
+    v_uv = a_uv / u_atlas_size;
+    v_color = a_color;
+}
+"#;
+
+const GLYPH_FS: &str = r#"#version 330 core
+in vec2 v_uv;
+in vec4 v_color;
+uniform sampler2D u_atlas;
+out vec4 out_color;
+void main() {
+    float coverage = texture(u_atlas, v_uv).r;
+    out_color = vec4(v_color.rgb, v_color.a * coverage);
+}
+"#;
+
+pub struct GlRenderer {
+    gl: glow::Context,
+    rect_program: glow::Program,
+    glyph_program: glow::Program,
+    rect_vao: glow::VertexArray,
+    rect_vbo: glow::Buffer,
+    glyph_vao: glow::VertexArray,
+    glyph_vbo: glow::Buffer,
+    rect_screen_uniform: glow::UniformLocation,
+    glyph_screen_uniform: glow::UniformLocation,
+    glyph_atlas_size_uniform: glow::UniformLocation,
+    glyph_atlas_uniform: glow::UniformLocation,
+    /// Uploaded atlas textures, indexed by page.
+    atlas_textures: Vec<Option<glow::Texture>>,
+    /// Write counter of each uploaded page (re-upload on change).
+    atlas_uploaded_writes: Vec<u64>,
+    width: u32,
+    height: u32,
+    /// Stats for diagnostics.
+    pub last_rect_vertices: usize,
+    pub last_glyph_vertices: usize,
+    pub last_draw_calls: usize,
+}
+
+#[derive(Debug)]
+pub struct GlError(pub String);
+
+impl std::fmt::Display for GlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GL error: {}", self.0)
+    }
+}
+
+impl std::error::Error for GlError {}
+
+impl GlRenderer {
+    /// Create the renderer. `gl` must be a current OpenGL 3.3+ core
+    /// context. `loader` is used to query the version string for
+    /// diagnostics.
+    ///
+    /// # Safety
+    /// `gl` must be created from a current context on the calling
+    /// thread; all subsequent calls must happen on the same thread with
+    /// the context current.
+    pub unsafe fn new(gl: glow::Context) -> Result<GlRenderer, GlError> {
+        let rect_program = create_program(&gl, RECT_VS, RECT_FS)?;
+        let glyph_program = create_program(&gl, GLYPH_VS, GLYPH_FS)?;
+
+        let rect_vao = gl.create_vertex_array().map_err(|e| GlError(e.to_string()))?;
+        let rect_vbo = gl.create_buffer().map_err(|e| GlError(e.to_string()))?;
+        gl.bind_vertex_array(Some(rect_vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(rect_vbo));
+        // pos(2) + color(4) = 6 floats = 24 bytes
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 24, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, 24, 8);
+
+        let glyph_vao = gl.create_vertex_array().map_err(|e| GlError(e.to_string()))?;
+        let glyph_vbo = gl.create_buffer().map_err(|e| GlError(e.to_string()))?;
+        gl.bind_vertex_array(Some(glyph_vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(glyph_vbo));
+        // pos(2) + uv(2) + color(4) = 8 floats = 32 bytes
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 32, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 32, 8);
+        gl.enable_vertex_attrib_array(2);
+        gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, 32, 16);
+        gl.bind_vertex_array(None);
+
+        let rect_screen_uniform = gl
+            .get_uniform_location(rect_program, "u_screen")
+            .ok_or_else(|| GlError("u_screen not found".into()))?;
+        let glyph_screen_uniform = gl
+            .get_uniform_location(glyph_program, "u_screen")
+            .ok_or_else(|| GlError("u_screen not found".into()))?;
+        let glyph_atlas_size_uniform = gl
+            .get_uniform_location(glyph_program, "u_atlas_size")
+            .ok_or_else(|| GlError("u_atlas_size not found".into()))?;
+        let glyph_atlas_uniform = gl
+            .get_uniform_location(glyph_program, "u_atlas")
+            .ok_or_else(|| GlError("u_atlas not found".into()))?;
+
+        gl.enable(glow::BLEND);
+        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+        // Glyph atlas rows are top-down; UNPACK_ALIGNMENT 1 for R8.
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+
+        Ok(GlRenderer {
+            gl,
+            rect_program,
+            glyph_program,
+            rect_vao,
+            rect_vbo,
+            glyph_vao,
+            glyph_vbo,
+            rect_screen_uniform,
+            glyph_screen_uniform,
+            glyph_atlas_size_uniform,
+            glyph_atlas_uniform,
+            atlas_textures: Vec::new(),
+            atlas_uploaded_writes: Vec::new(),
+            width: 1,
+            height: 1,
+            last_rect_vertices: 0,
+            last_glyph_vertices: 0,
+            last_draw_calls: 0,
+        })
+    }
+
+    /// Resize the viewport (physical pixels).
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.width = width.max(1);
+        self.height = height.max(1);
+        unsafe {
+            self.gl.viewport(0, 0, self.width as i32, self.height as i32);
+        }
+    }
+
+    /// Render a scene. Uploads changed atlas pages, batches rects into
+    /// one draw call and glyphs into one draw call per atlas page.
+    pub fn render(&mut self, scene: &Scene, fs: &FontSystem) {
+        self.width = scene.width_px.max(1);
+        self.height = scene.height_px.max(1);
+
+        // Collect draw batches first (no GL calls, no borrows held).
+        let mut rect_verts: Vec<f32> = Vec::new();
+        let mut glyphs_by_page: std::collections::BTreeMap<u32, Vec<f32>> =
+            std::collections::BTreeMap::new();
+        for item in &scene.items {
+            match item {
+                RenderItem::Rect { x, y, w, h, color } => {
+                    push_rect(&mut rect_verts, *x, *y, *w, *h, *color);
+                }
+                RenderItem::Glyph {
+                    page,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    x,
+                    y,
+                    w,
+                    h,
+                    color,
+                } => {
+                    let verts = glyphs_by_page.entry(*page).or_default();
+                    push_glyph(verts, *x, *y, *w, *h, *u0, *v0, *u1, *v1, *color);
+                }
+            }
+        }
+
+        // Upload changed atlas pages before drawing.
+        for page in glyphs_by_page.keys() {
+            self.ensure_atlas_texture(*page, fs);
+        }
+
+        let mut draw_calls = 0usize;
+        let mut glyph_vertices = 0usize;
+        unsafe {
+            let gl = &self.gl;
+            let cc = scene.clear_color;
+            gl.clear_color(cc.r, cc.g, cc.b, cc.a);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.viewport(0, 0, self.width as i32, self.height as i32);
+
+            // -- rects: one batched draw call --------------------------
+            if !rect_verts.is_empty() {
+                gl.use_program(Some(self.rect_program));
+                gl.uniform_2_f32(
+                    Some(&self.rect_screen_uniform),
+                    self.width as f32,
+                    self.height as f32,
+                );
+                gl.bind_vertex_array(Some(self.rect_vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.rect_vbo));
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    slice_as_bytes(&rect_verts),
+                    glow::STREAM_DRAW,
+                );
+                gl.draw_arrays(glow::TRIANGLES, 0, (rect_verts.len() / 6) as i32);
+                draw_calls += 1;
+                self.last_rect_vertices = rect_verts.len() / 6;
+            } else {
+                self.last_rect_vertices = 0;
+            }
+
+            // -- glyphs: one draw call per atlas page -------------------
+            for (page, verts) in &glyphs_by_page {
+                if verts.is_empty() {
+                    continue;
+                }
+                let Some(Some(tex)) = self.atlas_textures.get(*page as usize) else {
+                    continue;
+                };
+                gl.use_program(Some(self.glyph_program));
+                gl.uniform_2_f32(
+                    Some(&self.glyph_screen_uniform),
+                    self.width as f32,
+                    self.height as f32,
+                );
+                gl.uniform_2_f32(
+                    Some(&self.glyph_atlas_size_uniform),
+                    koga_text::atlas::PAGE_SIZE as f32,
+                    koga_text::atlas::PAGE_SIZE as f32,
+                );
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
+                gl.uniform_1_i32(Some(&self.glyph_atlas_uniform), 0);
+                gl.bind_vertex_array(Some(self.glyph_vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.glyph_vbo));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, slice_as_bytes(verts), glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLES, 0, (verts.len() / 8) as i32);
+                draw_calls += 1;
+                glyph_vertices += verts.len() / 8;
+            }
+            gl.bind_vertex_array(None);
+        }
+        self.last_glyph_vertices = glyph_vertices;
+        self.last_draw_calls = draw_calls;
+    }
+
+    /// Upload an atlas page if its generation changed. Returns false if
+    /// the page doesn't exist.
+    fn ensure_atlas_texture(&mut self, page: u32, fs: &FontSystem) -> bool {
+        let Some(atlas_page) = fs.atlas_page(page) else {
+            return false;
+        };
+        let idx = page as usize;
+        if self.atlas_textures.len() <= idx {
+            self.atlas_textures.resize(idx + 1, None);
+            self.atlas_uploaded_writes.resize(idx + 1, u64::MAX);
+        }
+        // Re-upload when the page was written since the last upload
+        // (new glyphs rasterized, or the page was cleared on eviction).
+        let needs_upload = self.atlas_textures[idx].is_none()
+            || self.atlas_uploaded_writes[idx] != atlas_page.write_counter;
+        if needs_upload {
+            unsafe {
+                let gl = &self.gl;
+                let tex = match self.atlas_textures[idx] {
+                    Some(t) => t,
+                    None => gl
+                        .create_texture()
+                        .map_err(|e| GlError(e.to_string()))
+                        .expect("create texture"),
+                };
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_WRAP_S,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_WRAP_T,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::R8 as i32,
+                    koga_text::atlas::PAGE_SIZE as i32,
+                    koga_text::atlas::PAGE_SIZE as i32,
+                    0,
+                    glow::RED,
+                    glow::UNSIGNED_BYTE,
+                    Some(&atlas_page.data),
+                );
+                self.atlas_textures[idx] = Some(tex);
+                self.atlas_uploaded_writes[idx] = atlas_page.write_counter;
+            }
+        }
+        true
+    }
+
+    /// Read back the framebuffer as RGBA pixels (top-down rows).
+    /// Used by offscreen/screenshot verification tests.
+    pub fn read_pixels(&self) -> Vec<u8> {
+        unsafe {
+            let gl = &self.gl;
+            let w = self.width as usize;
+            let h = self.height as usize;
+            let mut buf = vec![0u8; w * h * 4];
+            gl.read_pixels(
+                0,
+                0,
+                self.width as i32,
+                self.height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(&mut buf),
+            );
+            // GL reads bottom-up; flip to top-down.
+            let row_bytes = w * 4;
+            let mut flipped = vec![0u8; buf.len()];
+            for y in 0..h {
+                let src = (h - 1 - y) * row_bytes;
+                flipped[y * row_bytes..(y + 1) * row_bytes]
+                    .copy_from_slice(&buf[src..src + row_bytes]);
+            }
+            flipped
+        }
+    }
+
+    /// GL renderer string for diagnostics.
+    pub fn renderer_string(&self) -> String {
+        unsafe {
+            format!(
+                "{} / {}",
+                self.gl.get_parameter_string(glow::VENDOR),
+                self.gl.get_parameter_string(glow::RENDERER)
+            )
+        }
+    }
+
+    /// GL version string for diagnostics.
+    pub fn version_string(&self) -> String {
+        unsafe { self.gl.get_parameter_string(glow::VERSION) }
+    }
+}
+
+impl Drop for GlRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            let gl = &self.gl;
+            gl.delete_program(self.rect_program);
+            gl.delete_program(self.glyph_program);
+            gl.delete_vertex_array(self.rect_vao);
+            gl.delete_vertex_array(self.glyph_vao);
+            gl.delete_buffer(self.rect_vbo);
+            gl.delete_buffer(self.glyph_vbo);
+            for tex in self.atlas_textures.drain(..).flatten() {
+                gl.delete_texture(tex);
+            }
+        }
+    }
+}
+
+fn create_program(
+    gl: &glow::Context,
+    vs_src: &str,
+    fs_src: &str,
+) -> Result<glow::Program, GlError> {
+    unsafe {
+        let vs = gl
+            .create_shader(glow::VERTEX_SHADER)
+            .map_err(|e| GlError(e.to_string()))?;
+        gl.shader_source(vs, vs_src);
+        gl.compile_shader(vs);
+        if !gl.get_shader_compile_status(vs) {
+            let log = gl.get_shader_info_log(vs);
+            return Err(GlError(format!("vertex shader: {log}")));
+        }
+        let fs = gl
+            .create_shader(glow::FRAGMENT_SHADER)
+            .map_err(|e| GlError(e.to_string()))?;
+        gl.shader_source(fs, fs_src);
+        gl.compile_shader(fs);
+        if !gl.get_shader_compile_status(fs) {
+            let log = gl.get_shader_info_log(fs);
+            return Err(GlError(format!("fragment shader: {log}")));
+        }
+        let program = gl
+            .create_program()
+            .map_err(|e| GlError(e.to_string()))?;
+        gl.attach_shader(program, vs);
+        gl.attach_shader(program, fs);
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            return Err(GlError(format!("link: {log}")));
+        }
+        gl.detach_shader(program, vs);
+        gl.detach_shader(program, fs);
+        gl.delete_shader(vs);
+        gl.delete_shader(fs);
+        Ok(program)
+    }
+}
+
+/// Push a rectangle as two triangles (6 vertices × 6 floats).
+fn push_rect(out: &mut Vec<f32>, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+    let (r, g, b, a) = (c.r, c.g, c.b, c.a);
+    let x1 = x + w;
+    let y1 = y + h;
+    let verts = [
+        (x, y),
+        (x1, y),
+        (x, y1),
+        (x, y1),
+        (x1, y),
+        (x1, y1),
+    ];
+    for (vx, vy) in verts {
+        out.extend_from_slice(&[vx, vy, r, g, b, a]);
+    }
+}
+
+/// Push a textured glyph quad (6 vertices × 8 floats).
+#[allow(clippy::too_many_arguments)]
+fn push_glyph(
+    out: &mut Vec<f32>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    c: Rgba,
+) {
+    let (r, g, b, a) = (c.r, c.g, c.b, c.a);
+    let x1 = x + w;
+    let y1 = y + h;
+    let verts = [
+        (x, y, u0, v0),
+        (x1, y, u1, v0),
+        (x, y1, u0, v1),
+        (x, y1, u0, v1),
+        (x1, y, u1, v0),
+        (x1, y1, u1, v1),
+    ];
+    for (vx, vy, tu, tv) in verts {
+        out.extend_from_slice(&[vx, vy, tu, tv, r, g, b, a]);
+    }
+}
+
+fn slice_as_bytes(v: &[f32]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) }
+}

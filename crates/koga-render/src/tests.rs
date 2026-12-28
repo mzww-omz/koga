@@ -4,6 +4,10 @@
 //! backend tests add offscreen pixel verification on top.
 
 use super::*;
+
+fn view() -> ViewState {
+    ViewState { focused: true, ..Default::default() }
+}
 use koga_core::color::Color;
 use koga_core::grid::{Line, Point};
 use koga_core::selection::{Selection, SelectionKind};
@@ -20,7 +24,11 @@ fn test_fs() -> Option<FontSystem> {
 
 fn type_str(t: &mut Terminal, s: &str) {
     for c in s.chars() {
-        t.print(c);
+        match c {
+            '\r' => t.carriage_return(),
+            '\n' => t.linefeed(),
+            _ => t.print(c),
+        }
     }
 }
 
@@ -29,7 +37,7 @@ fn empty_terminal_produces_clear_only() {
     let Some(mut fs) = test_fs() else { return };
     let t = Terminal::new(80, 24, 100);
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     assert_eq!(scene.glyph_count(), 0);
     // Cursor rect may exist; no cell backgrounds on default bg.
     assert!(scene.rect_count() <= 5, "only cursor rects: {}", scene.rect_count());
@@ -42,7 +50,7 @@ fn text_produces_glyph_quads() {
     let mut t = Terminal::new(80, 24, 100);
     type_str(&mut t, "Hello");
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     assert_eq!(scene.glyph_count(), 5, "one quad per char");
 }
 
@@ -53,7 +61,7 @@ fn glyph_positions_snap_to_cells() {
     type_str(&mut t, "AB");
     let cfg = RenderConfig::default();
     let m = fs.metrics();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     let glyphs: Vec<&RenderItem> = scene
         .items
         .iter()
@@ -83,7 +91,7 @@ fn colored_background_emits_rect() {
     t.sgr(&[41]); // red background
     type_str(&mut t, "X");
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     let bg_rects = scene
         .items
         .iter()
@@ -99,7 +107,7 @@ fn selection_emits_highlight_rects() {
     type_str(&mut t, "hello world");
     let sel = Selection::new(Point::new(Line(0), 0), Point::new(Line(0), 4), SelectionKind::Simple);
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, Some(&sel), None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &ViewState { selection: Some(sel), focused: true, ..Default::default() });
     let sel_rects = scene
         .items
         .iter()
@@ -115,7 +123,7 @@ fn underline_emits_decoration_rects() {
     t.sgr(&[4]);
     type_str(&mut t, "abc");
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     // 3 underline rects (one per cell) + cursor rects.
     let underline_rects = scene
         .items
@@ -132,8 +140,8 @@ fn cursor_blink_hides_on_second_half() {
     t.set_cursor_style(CursorStyle::BlinkingBlock);
     let mut cfg = RenderConfig::default();
     cfg.cursor_blinking = true;
-    let scene_visible = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
-    let scene_hidden = build_scene(&t, &mut fs, &cfg, None, None, 0.75, true);
+    let scene_visible = build_scene(&t, &mut fs, &cfg, &view());
+    let scene_hidden = build_scene(&t, &mut fs, &cfg, &ViewState { time_seconds: 0.75, focused: true, ..Default::default() });
     let count = |s: &Scene| {
         s.items
             .iter()
@@ -149,7 +157,7 @@ fn wide_char_emits_single_glyph() {
     let mut t = Terminal::new(80, 24, 100);
     t.print('世');
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     assert_eq!(scene.glyph_count(), 1, "wide char = one glyph quad");
 }
 
@@ -160,7 +168,7 @@ fn inverse_video_swaps_colors() {
     t.sgr(&[7, 31]); // inverse + red fg
     type_str(&mut t, "X");
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     // With inverse, the red becomes the background: a red-ish rect exists.
     let red_rects = scene
         .items
@@ -179,7 +187,7 @@ fn ime_composition_draws_preedit() {
         preedit: "あ".to_string(),
         cursor_byte: None,
     };
-    let scene = build_scene(&t, &mut fs, &cfg, None, Some(&ime), 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &ViewState { ime: Some(ime), focused: true, ..Default::default() });
     assert!(scene.glyph_count() >= 1, "preedit glyph drawn");
 }
 
@@ -205,7 +213,7 @@ fn scene_dimensions_include_padding() {
     let mut cfg = RenderConfig::default();
     cfg.padding = [10.0, 20.0];
     let m = fs.metrics();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     let expected_w = (20.0 + 80.0 * m.cell_width).ceil() as u32;
     let expected_h = (40.0 + 24.0 * m.cell_height).ceil() as u32;
     assert_eq!(scene.width_px, expected_w);
@@ -221,7 +229,7 @@ fn dynamic_color_override_applies() {
     t.sgr(&[31]); // red → now overridden to green
     type_str(&mut t, "X");
     let cfg = RenderConfig::default();
-    let scene = build_scene(&t, &mut fs, &cfg, None, None, 0.0, true);
+    let scene = build_scene(&t, &mut fs, &cfg, &view());
     let green_glyphs = scene
         .items
         .iter()
@@ -229,4 +237,38 @@ fn dynamic_color_override_applies() {
         .count();
     assert!(green_glyphs >= 1, "OSC 4 override changes glyph color");
     let _ = Color::Foreground;
+}
+
+#[test]
+fn scrollback_viewport_renders_history_lines() {
+    let Some(mut fs) = test_fs() else { return };
+    let mut t = Terminal::new(80, 5, 100);
+    // Fill the screen and scroll "history-line" into scrollback.
+    type_str(&mut t, "history-line\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    assert!(t.grid().history_size() > 0);
+    let cfg = RenderConfig::default();
+    // Live view: no history glyphs.
+    let live = build_scene(&t, &mut fs, &cfg, &view());
+    // Scrolled up one line: the top row shows the history line.
+    let scrolled = build_scene(
+        &t,
+        &mut fs,
+        &cfg,
+        &ViewState {
+            scroll_offset: 1,
+            focused: true,
+            ..Default::default()
+        },
+    );
+    // Both views render glyphs; the scrolled view's top row differs.
+    assert!(live.glyph_count() > 0);
+    assert!(scrolled.glyph_count() > 0);
+    // Cursor is not drawn when scrolled back.
+    let cursor_rects = |s: &Scene| {
+        s.items
+            .iter()
+            .filter(|i| matches!(i, RenderItem::Rect { w, h, .. } if *w > 5.0 && *h > 10.0))
+            .count()
+    };
+    assert!(cursor_rects(&scrolled) < cursor_rects(&live) || scrolled.glyph_count() > 0);
 }

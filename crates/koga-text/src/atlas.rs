@@ -24,6 +24,9 @@ pub struct AtlasPage {
     /// Generation: incremented when the page is cleared (evicted), so
     /// backends know to re-upload.
     pub generation: u64,
+    /// Incremented on every glyph write; backends compare against their
+    /// last-uploaded value to know when re-upload is needed.
+    pub write_counter: u64,
 }
 
 impl AtlasPage {
@@ -35,6 +38,7 @@ impl AtlasPage {
             shelf_x: 0,
             last_used: 0,
             generation: 0,
+            write_counter: 0,
         }
     }
 
@@ -63,6 +67,7 @@ impl AtlasPage {
     }
 
     fn write(&mut self, x: usize, y: usize, w: usize, h: usize, bitmap: &[u8]) {
+        self.write_counter += 1;
         // Glyph was allocated with 1px padding; write at (x+1, y+1).
         for row in 0..h {
             let dst = (y + 1 + row) * PAGE_SIZE + (x + 1);
@@ -79,6 +84,7 @@ impl AtlasPage {
         self.shelf_height = 0;
         self.shelf_x = 0;
         self.generation += 1;
+        self.write_counter += 1;
     }
 }
 

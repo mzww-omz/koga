@@ -1,0 +1,11 @@
+[package]
+name = "koga-render-gl"
+description = "koga OpenGL renderer backend (glow): OpenGL 3.3 core minimum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+koga-render = { path = "../koga-render" }
+koga-text = { path = "../koga-text" }
+glow.workspace = true

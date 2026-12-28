@@ -161,6 +161,18 @@ pub struct ImeComposition {
     pub cursor_byte: Option<usize>,
 }
 
+/// Per-frame view state: scrollback offset, selection, IME, time.
+#[derive(Clone, Debug, Default)]
+pub struct ViewState {
+    /// Lines scrolled up into scrollback (0 = live view at bottom).
+    pub scroll_offset: usize,
+    pub selection: Option<Selection>,
+    pub ime: Option<ImeComposition>,
+    /// Seconds, for cursor blink phase.
+    pub time_seconds: f32,
+    pub focused: bool,
+}
+
 /// The xterm 256-color palette (16 system + 216 cube + 24 grays).
 pub fn xterm_palette(idx: u8, system: &[Rgb; 16]) -> Rgb {
     match idx {
@@ -198,18 +210,16 @@ pub fn resolve_color(color: Color, cfg: &RenderConfig, term: &Terminal, foregrou
     Rgba::from_rgb(rgb, 1.0)
 }
 
-/// Build a scene for the current terminal state.
+/// Build a scene for the current terminal state and view.
 ///
-/// `time_seconds` drives cursor blinking. `selection` and `ime` are
-/// optional overlays. The font system is mutated (glyph cache fills).
+/// `view.scroll_offset` shifts the viewport into scrollback (negative
+/// line indices); the cursor is only drawn at offset 0. The font system
+/// is mutated (glyph cache fills).
 pub fn build_scene(
     term: &Terminal,
     fs: &mut FontSystem,
     cfg: &RenderConfig,
-    selection: Option<&Selection>,
-    ime: Option<&ImeComposition>,
-    time_seconds: f32,
-    focused: bool,
+    view: &ViewState,
 ) -> Scene {
     let m = fs.metrics();
     let cw = m.cell_width;
@@ -230,14 +240,18 @@ pub fn build_scene(
 
     let grid = term.grid();
     let modes = &term.modes;
+    let scroll = view.scroll_offset as isize;
 
     // Selection range (normalized), if any.
-    let sel = selection.map(|s| s.normalized());
+    let sel = view.selection.as_ref().map(|s| s.normalized());
+
+    // Line displayed at screen row `row_idx` (may be a history line).
+    let view_line = |row_idx: usize| Line(row_idx as isize - scroll);
 
     // Pass 1: cell backgrounds + selection.
     for row_idx in 0..rows {
-        let line = Line(row_idx as isize);
-        let row = grid.screen_line(line);
+        let line = view_line(row_idx);
+        let Some(row) = grid.line(line) else { continue };
         let y = pad_y + row_idx as f32 * ch;
         for col in 0..cols {
             let cell = row.cell(col);
@@ -284,7 +298,10 @@ pub fn build_scene(
     // Pass 2: glyphs, row by row, run by run (runs = contiguous cells
     // with identical style attributes).
     for row_idx in 0..rows {
-        let line = Line(row_idx as isize);
+        let line = view_line(row_idx);
+        if grid.line(line).is_none() {
+            continue;
+        }
         let y = pad_y + row_idx as f32 * ch;
         build_row_glyphs(
             term, fs, cfg, &mut scene, line, row_idx, y, cw, ch, pad_x, sel,
@@ -293,8 +310,8 @@ pub fn build_scene(
 
     // Pass 3: text decorations (underline, strikethrough).
     for row_idx in 0..rows {
-        let line = Line(row_idx as isize);
-        let row = grid.screen_line(line);
+        let line = view_line(row_idx);
+        let Some(row) = grid.line(line) else { continue };
         let y = pad_y + row_idx as f32 * ch;
         for col in 0..cols {
             let cell = row.cell(col);
@@ -326,15 +343,30 @@ pub fn build_scene(
         }
     }
 
-    // Pass 4: cursor.
-    if term.cursor().visible && (focused || cfg.cursor_style != CursorStyle::Hidden) {
-        push_cursor(term, cfg, &mut scene, cw, ch, pad_x, pad_y, time_seconds, focused);
+    // Pass 4: cursor (only in the live view).
+    if view.scroll_offset == 0
+        && term.cursor().visible
+        && (view.focused || cfg.cursor_style != CursorStyle::Hidden)
+    {
+        push_cursor(
+            term,
+            cfg,
+            &mut scene,
+            cw,
+            ch,
+            pad_x,
+            pad_y,
+            view.time_seconds,
+            view.focused,
+        );
     }
 
     // Pass 5: IME composition (preedit drawn at cursor, underlined).
-    if let Some(ime) = ime {
-        if !ime.preedit.is_empty() {
-            push_ime(term, fs, cfg, &mut scene, ime, cw, ch, pad_x, pad_y);
+    if view.scroll_offset == 0 {
+        if let Some(ime) = &view.ime {
+            if !ime.preedit.is_empty() {
+                push_ime(term, fs, cfg, &mut scene, ime, cw, ch, pad_x, pad_y);
+            }
         }
     }
 
@@ -352,15 +384,17 @@ fn build_row_glyphs(
     cfg: &RenderConfig,
     scene: &mut Scene,
     line: Line,
-    row_idx: usize,
+    _row_idx: usize,
     y: f32,
     cw: f32,
-    ch: f32,
+    _ch: f32,
     pad_x: f32,
     sel: Option<(koga_core::grid::Point, koga_core::grid::Point)>,
 ) {
     let grid = term.grid();
-    let row = grid.screen_line(line);
+    let Some(row) = grid.line(line) else {
+        return;
+    };
     let cols = term.cols();
     let m = fs.metrics();
     let baseline = m.baseline;
@@ -505,7 +539,6 @@ fn build_row_glyphs(
             consumed_until_col = glyph_text_end_col.max(cell_col + 1);
         }
         col = run_end.max(consumed_until_col);
-        let _ = row_idx;
     }
 }
 
@@ -521,7 +554,7 @@ fn emit_glyph(
     scene: &mut Scene,
     cached: &CachedGlyph,
     sg: &koga_text::ShapedGlyph,
-    cell_col: usize,
+    _cell_col: usize,
     end_col: usize,
     cell_x: f32,
     cell_y: f32,

@@ -7,14 +7,17 @@ It aims to be small in size, broad in compatibility, and beautiful in
 every cell — a fast, lightweight terminal that stays out of the way of
 your shell, your tools, and your workflow.
 
-> **Current status: v0.1.0-alpha.1.** The terminal core, protocol layer,
-> PTY layer, configuration, and a headless runner are implemented and
-> tested (194 tests). The GUI runner (winit window + Metal/OpenGL
-> renderers, tabs, font rendering) is **not yet implemented** — see
+> **Current status: v0.1.0-alpha.2.** A working graphical terminal:
+> winit window, OpenGL renderer (Linux/Windows/BSD) and Metal renderer
+> (macOS), PTY integration, tabs, keyboard/mouse/IME input, TOML config
+> with hot reload, and background images — 254 tests pass. Verified on
+> Linux x86_64 under Xvfb+llvmpipe (software rendering) with real X11
+> key events: shells, vim, less, tmux, git all run and render
+> correctly. The Metal path is type-checked for both macOS targets but
+> **not yet run on Mac hardware**. See
 > [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md) for the honest
-> per-platform verification matrix. What exists today runs real shells
-> and real TUI applications (vim, tmux, less verified) through the
-> complete PTY → parser → terminal-core data path.
+> per-platform verification matrix and
+> [docs/LIMITATIONS.md](docs/LIMITATIONS.md) for the gap list.
 
 ## What works today
 
@@ -52,11 +55,25 @@ your shell, your tools, and your workflow.
 
 ```sh
 cargo build --release
-./target/release/koga --version
+./target/release/koga                    # GUI: window + your shell
 ./target/release/koga --headless -e /bin/sh -c 'echo hello from koga'
 ./target/release/koga --diagnostics
-cargo test --workspace          # 194 tests
+cargo test --workspace          # 254 tests
 cargo run --release -p koga-bench -- --json benchmarks/results.json
+```
+
+GUI keys: `Ctrl+Shift+T` new tab · `Ctrl+Shift+W` close tab ·
+`Ctrl+Tab` next tab · `Ctrl+Shift+PageUp/PageDown` reorder ·
+`Ctrl+Shift+C/V` copy/paste · `Ctrl+Shift +/-` font size.
+Edit `~/.config/koga/config.toml` while running — changes apply live
+(hot reload) without touching your shell sessions.
+
+Headless GUI verification on a machine without a display:
+
+```sh
+scripts/smoke-gui.sh        # Xvfb + llvmpipe: window, GL, shell, pixels
+scripts/smoke-tabs.sh       # tabs driven by real X11 key events
+scripts/validate-apps.sh    # vim, less, tmux, git, shells on the GUI
 ```
 
 Install the terminfo so `TERM=koga` works inside koga:
@@ -76,15 +93,22 @@ infocmp -x koga | ssh <host> 'tic -x -o ~/.terminfo -'
 
 ```
 ┌─ koga-app ─────────────────────────────────────────────┐
-│ CLI · headless runner · (GUI runner: planned)          │
-├─ koga-config ──────────────┬─ koga-pty ────────────────┤
-│ TOML config, validation    │ child process + PTY       │
-├─ koga-protocol ────────────┴───────────────────────────┤
-│ vte parser → Perform → semantics · responses · registry│
-├─ koga-core ─────────────────────────────────────────────┤
-│ grid · cells · cursor · modes · scrollback · reflow ·   │
-│ selection · search · unicode width policy               │
-└─────────────────────────────────────────────────────────┘
+│ CLI · headless runner                                   │
+├─ koga-gui ──────────────────────────────────────────────┤
+│ winit event loop · tabs · input · hot reload ·          │
+│   ├─ Linux/Win/BSD: glutin OpenGL 3.3 (koga-render-gl)  │
+│   └─ macOS: Metal (koga-render-metal, cfg-gated)        │
+├─ koga-render ───────────────┬─ koga-text ──────────────┤
+│ shared Scene model · tabs   │ fontdb · rustybuzz ·      │
+│   (both backends consume)   │ fontdue · glyph atlas     │
+├─ koga-config ───────────────┼─ koga-pty ────────────────┤
+│ TOML config, validation     │ child process + PTY       │
+├─ koga-protocol ─────────────┴───────────────────────────┤
+│ vte parser → Perform → semantics · responses · registry │
+├─ koga-core ──────────────────────────────────────────────┤
+│ grid · cells · cursor · modes · scrollback · reflow ·    │
+│ selection · search · unicode width policy                │
+└──────────────────────────────────────────────────────────┘
     no OS, no GPU dependencies in core/protocol → fully
     headless-testable (cargo test -p koga-core -p koga-protocol)
 ```

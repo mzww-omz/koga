@@ -128,6 +128,27 @@ reset by RIS or OSC 104/110/111/112.
 | `osc52` | `"deny"` \| `"write"` \| `"read-write"` | `"deny"` | OSC 52 clipboard policy. **Default deny**: a child process can neither read nor write your clipboard unless you opt in. |
 | `allow_hyperlinks` | bool | `true` | Permit OSC 8 hyperlinks (opening still requires a user gesture). |
 
+## Hot reload (GUI)
+
+In the GUI, the config file is watched (mtime polling, 500 ms). Saving
+the file re-applies colors, appearance, font, padding, cursor and
+background image **live**, without touching PTYs, terminal state,
+scrollback or selection. Font changes rebuild the font system and
+re-derive the grid. Invalid TOML is reported on stderr and the previous
+config stays active. `[shell]`, `[terminal]` env and security changes
+do not affect already-running sessions.
+
+## GUI keyboard shortcuts (defaults)
+
+| Keys | Action |
+|---|---|
+| `Ctrl+Shift+T` (macOS: `Cmd+T`) | New tab |
+| `Ctrl+Shift+W` (macOS: `Cmd+W`) | Close tab (last tab exits) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+Shift+PageUp` / `PageDown` | Reorder tab left / right |
+| `Ctrl+Shift+C` / `V` (macOS: `Cmd+C/V`) | Copy / paste |
+| `Ctrl+Shift +=` / `-` / `Space` | Font size up / down / reset |
+
 ## SSH without koga terminfo
 
 If the remote host lacks koga's terminfo entry:

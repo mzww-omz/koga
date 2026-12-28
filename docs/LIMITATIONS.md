@@ -4,25 +4,40 @@ This document is the honest gap list. Everything here is also reflected
 in the protocol registry (`docs/PROTOCOLS.md`) and platform matrix
 (`docs/PLATFORM_SUPPORT.md`).
 
-## Not implemented (user-visible)
+## Not implemented (user-visible), as of v0.1.0-alpha.2
 
-- **GUI runner**: no window, no tabs, no rendering. The project
-  currently provides the complete terminal *data path* (PTY → parser →
-  core) with a headless text runner, not a windowed application.
-  Consequently: no font rendering, no glyph atlas, no HiDPI, no IME, no
-  mouse input, no keyboard input encoding, no background images, no
-  opacity/blur.
 - **Graphics protocols**: SIXEL, Kitty graphics, iTerm2 inline images
-  are parsed-and-discarded; DA1 does not advertise them.
-- **Keyboard protocols**: CSI u, Kitty keyboard (query answers flags=0),
-  modifyOtherKeys — mode state tracked, key encoding not implemented
-  (no input layer yet).
-- **Mouse reporting**: modes tracked; event encoding not implemented.
+  are parsed-and-discarded; DA1 does not advertise them. The shared
+  image infrastructure (SceneImage/PlacedImage, GPU texture paths in
+  both backends) exists and is used for *background* images; placing
+  terminal-received images is the next step.
 - **DECSLRM/DECLRMM** left/right margins: not implemented; DECRQM
   answers "not recognized".
 - **Rectangular operations** (DECERA/DECFRA/DECCRA), ReGIS, Tektronix
   4014: not implemented.
 - **DA3**: deliberately unanswered rather than answered wrongly.
+- **Window opacity**: the clear color carries the configured alpha, but
+  true per-window transparency needs a compositor (X11) / layer
+  support (macOS) and is not wired end-to-end.
+- **Search UI**: the core search engine exists (headless); no
+  interactive find bar in the GUI yet.
+- **macOS screenshot flag**: `--screenshot` works on the GL backend
+  only; Metal readback is not implemented (use Cmd+Shift+4).
+
+## Implemented in the GUI (alpha.2), verified on Linux/Xvfb
+
+- Window, OpenGL 3.3 renderer, PTY integration, resize/DPI handling.
+- Tabs: create/close/switch/reorder, per-tab PTY + state, minimal tab
+  bar (hidden when single, configurable).
+- Keyboard: legacy VT, CSI u, modifyOtherKeys, Kitty protocol encoding,
+  bracketed paste; IME preedit overlay (never sent to PTY) + commit.
+- Mouse: selection (click/double/triple), wheel scrollback, X10/X11/
+  SGR/URXVT reporting.
+- Config hot reload (mtime polling, sessions preserved), letter
+  spacing, background images (PNG/JPEG, cover/contain/stretch/center/
+  tile, 9 anchors, opacity, decode-time blur).
+- Metal renderer for macOS: **type-checked only, never run** (see
+  PLATFORM_SUPPORT.md).
 
 ## Known technical limitations
 
@@ -34,8 +49,9 @@ in the protocol registry (`docs/PROTOCOLS.md`) and platform matrix
 - **DECRQSS** answers only scroll-region (`r`) and SGR (`m`, reported as
   default rendition); other requests get the "invalid" response.
 - **OSC 52** events are surfaced to the app layer with default-deny
-  policy; the headless runner drops them. No system clipboard
-  integration exists yet.
+  policy; the GUI wires writes to the system clipboard (arboard) when
+  policy allows, and answers reads only under explicit ReadWrite
+  policy. The headless runner drops them.
 - **Alt-screen resize** reflows the alternate grid independently; some
   full-screen TUI apps may redraw differently after resize (standard
   behavior varies across terminals).

@@ -10,21 +10,40 @@ Statuses used below:
 - **GUI tested** — windowed/GPU operation verified
 - **Hardware verified** — verified on real physical hardware
 
-Last updated: v0.1.0-alpha.1 development session (Linux x86_64 host).
+Last updated: v0.1.0-alpha.2 development session (Linux x86_64 host).
 
 ## Summary matrix
 
 | Platform | Build | Core/protocol tests | PTY runtime | Real apps | GUI/Renderer |
 |---|---|---|---|---|---|
-| Linux x86_64 | ✅ Compiled | ✅ Unit tested (194 tests) | ✅ Runtime tested (headless) | ✅ vim, tmux, less | ❌ Not implemented |
+| Linux x86_64 | ✅ Compiled | ✅ Unit tested (254 tests) | ✅ Runtime tested | ✅ zsh, bash, dash, vim, less, tmux, git | ✅ GUI tested (Xvfb + llvmpipe **software** rendering, real X11 input) |
 | Linux ARM64 | ❌ Not tested | ❌ | ❌ | ❌ | ❌ |
-| macOS ARM64 (Apple Silicon) | ❌ Not tested | ❌ | ❌ | ❌ | ❌ |
-| macOS x86_64 (Intel) | ❌ Not tested | ❌ | ❌ | ❌ | ❌ |
-| Windows x86_64 | ❌ Not tested | ❌ | ❌ | ❌ | ❌ |
+| macOS ARM64 (Apple Silicon) | ✅ Compiled (cargo check, cross from Linux; zero warnings) | ❌ | ❌ | ❌ | ⚠️ Metal path type-checked only — **not linked or run on hardware** |
+| macOS x86_64 (Intel) | ✅ Compiled (cargo check, cross) | ❌ | ❌ | ❌ | ⚠️ same as ARM64 |
+| Windows x86_64 | ❌ Not tested (CI configured, not run) | ❌ | ❌ | ❌ | ❌ |
 | Windows ARM64 | ❌ Not tested | ❌ | ❌ | ❌ | ❌ |
 | FreeBSD | ❌ Not tested | ❌ | ❌ | ❌ | ❌ |
 | OpenBSD | ❌ Not tested | ❌ | ❌ | ❌ | ❌ |
 | NetBSD | ❌ Not tested | ❌ | ❌ | ❌ | ❌ |
+
+### Verification levels achieved (Linux x86_64, this session)
+
+1. **Compilation** — ✅ workspace builds clean, zero warnings.
+2. **Headless logical rendering tests** — ✅ scene-model tests in
+   koga-render (no GPU).
+3. **Offscreen rendering** — ✅ GL renderer reads pixels back
+   (`read_pixels`), used by the screenshot path.
+4. **Virtual display runtime test** — ✅ Xvfb :99, real winit window.
+5. **Software OpenGL runtime test** — ✅ Mesa llvmpipe (OpenGL 4.5
+   core); screenshots inspected: colors, CJK, box drawing, tabs,
+   background images all render correctly.
+6. **Hardware GPU verification** — ❌ not possible in this environment.
+7. **Actual user interaction verification** — ✅ partially: real X11
+   key/mouse events via xdotool XTEST (typing, shortcuts, tab
+   switching, vim insert mode); not a human daily-drive.
+
+**Software rendering performance is never reported as hardware
+performance.** No fps/latency claims are made from llvmpipe numbers.
 
 ## What "runtime tested" means here
 
@@ -45,17 +64,32 @@ verified in this session:
 
 ## What is NOT verified (explicitly)
 
-- **No GUI exists yet.** There is no winit window, no Metal renderer,
-  no OpenGL renderer, no font rasterization, no tabs, no mouse/keyboard
-  input layer. Nothing in this document should be read as claiming
-  otherwise. The render-model separation required for future backends
-  (core exposes grid/cells/damage) is in place.
-- **No other OS has been built or run.** Windows ConPTY support comes
-  from `portable-pty` but is untested. macOS/BSD are untested. The
-  code uses `cfg(unix)`-agnostic APIs where possible, but portability
-  is a hypothesis until tested.
+- **The Metal renderer has never been linked or executed.** It is
+  type-checked (`cargo check --target aarch64-apple-darwin` and
+  `x86_64-apple-darwin`, zero warnings, APIs verified against the
+  exact objc2-metal 0.3.2 bindings) but no macOS host has built or run
+  it. First real run happens on the developer's MacBook Air — see
+  [MACOS.md](MACOS.md). Treat macOS rendering as unverified until then.
+- **Windows has never been built or run.** The GUI path there is
+  winit + glutin (WGL) + ConPTY via portable-pty — all untested. CI
+  jobs are configured but no remote is connected, so they have not
+  run either.
+- **BSD has never been built or run.**
+- **Linux ARM64, Wayland** untested. The winit `wayland` feature is
+  disabled (system libs unavailable in the dev environment); only the
+  X11 backend is compiled.
+- **Hardware GPU performance is unmeasured.** All GUI verification used
+  Mesa llvmpipe (software). No latency/throughput/fps claims exist.
 - **No performance comparison** against Alacritty/Ghostty/kitty has
-  been performed. Internal benchmarks only.
+  been performed on the GUI. Internal core benchmarks only
+  (benchmarks/results.json).
+- **Image protocols (SIXEL, Kitty graphics, iTerm2 inline images)** are
+  still parsed-and-discarded; the shared-model image infrastructure
+  (SceneImage/PlacedImage + texture paths in both backends) exists for
+  background images, but terminal-received images are not yet placed.
+- **Long-duration stability tests** (1h/8h/24h) not run.
+- **Color emoji** (CBDT/sbix) not rasterized by fontdue — monochrome or
+  tofu; see LIMITATIONS.md.
 - **No long-duration stability tests** (1h/8h/24h) have been run.
 - **No hardware GPU verification** of any kind.
 

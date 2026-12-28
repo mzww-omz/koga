@@ -99,6 +99,72 @@ jobs:
           name: bench-results
           path: benchmarks/ci-results.json
 
+  # --- Phase II additions (P12) -----------------------------------------
+
+  gui-build-linux:
+    name: GUI build (Linux x86_64, winit+OpenGL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p koga-app
+      - name: GUI binary size
+        run: ls -la target/release/koga
+
+  headless-build:
+    name: headless-only build (--no-default-features)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p koga-app --no-default-features
+      - run: ls -la target/release/koga
+
+  # cargo check needs no macOS SDK: the Metal backend and the macOS
+  # GUI path are type-checked from Linux. Real compilation+linking of
+  # the Metal path happens in the test-macos jobs above.
+  macos-metal-check:
+    name: macOS Metal path type-check (cross, from Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: cargo check -p koga-gui --target aarch64-apple-darwin
+      - run: cargo check -p koga-gui --target x86_64-apple-darwin
+      - run: cargo check -p koga-render-metal --target aarch64-apple-darwin
+
+  gui-smoke-xvfb:
+    name: GUI smoke tests (Xvfb + llvmpipe software rendering)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install virtual display + tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11-utils imagemagick xdotool \
+            libgl1-mesa-dri mesa-utils
+      - name: GUI smoke test (window, GL context, shell, pixels)
+        run: scripts/smoke-gui.sh /tmp/ci-gui.png
+      - name: Tab smoke test (real X11 key events)
+        run: scripts/smoke-tabs.sh /tmp
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-smoke-screenshots
+          path: |
+            /tmp/ci-gui.png
+            /tmp/tabs-*.png
+          if-no-files-found: ignore
+      # NOTE: llvmpipe is SOFTWARE rendering. These jobs verify that
+      # the GUI runs and draws correct pixels; they say nothing about
+      # hardware GPU performance.
+
   # BSD is not covered by GitHub-hosted runners. See
   # docs/PLATFORM_SUPPORT.md for the reproducible VM verification
   # procedure (scripts/bsd-vm-check.sh) — status: not run in CI.
+  # Wayland-only build: not yet possible — the winit dependency keeps
+  # the wayland feature disabled (wayland-system libs unavailable in
+  # the dev environment); see docs/PLATFORM_SUPPORT.md.

@@ -216,6 +216,16 @@ impl Grid {
     /// Lines scrolled off the top of a region that starts at line 0 are
     /// pushed into scrollback. `wrapped` flags travel with their content.
     pub fn scroll_up(&mut self, start: Line, end: Line, n: usize) {
+        self.scroll_up_with_bg(start, end, n, crate::color::Color::Background);
+    }
+
+    pub(crate) fn scroll_up_with_bg(
+        &mut self,
+        start: Line,
+        end: Line,
+        n: usize,
+        bg: crate::color::Color,
+    ) {
         let span = (end.0 - start.0 + 1).max(0) as usize;
         let n = n.min(span);
         if n == 0 {
@@ -223,7 +233,7 @@ impl Grid {
         }
         for _ in 0..n {
             let top_phys = self.phys(start);
-            let top = std::mem::replace(&mut self.screen[top_phys], Row::new(self.cols));
+            let top = std::mem::replace(&mut self.screen[top_phys], Row::with_bg(self.cols, bg));
 
             // Rotate the region up by one via swaps; the blank inserted at
             // `start` bubbles down to `end`.
@@ -232,8 +242,6 @@ impl Grid {
                 let src = self.phys(start.offset(i + 1));
                 self.screen.swap(dst, src);
             }
-            let bottom_phys = self.phys(end);
-            self.screen[bottom_phys] = Row::new(self.cols);
 
             if start.0 == 0 {
                 self.push_history(top);
@@ -244,6 +252,16 @@ impl Grid {
     /// Scroll the region `[start, end]` down by `n` lines. Content scrolled
     /// off the bottom is discarded.
     pub fn scroll_down(&mut self, start: Line, end: Line, n: usize) {
+        self.scroll_down_with_bg(start, end, n, crate::color::Color::Background);
+    }
+
+    pub(crate) fn scroll_down_with_bg(
+        &mut self,
+        start: Line,
+        end: Line,
+        n: usize,
+        bg: crate::color::Color,
+    ) {
         let span = (end.0 - start.0 + 1).max(0) as usize;
         let n = n.min(span);
         if n == 0 {
@@ -251,15 +269,14 @@ impl Grid {
         }
         for _ in 0..n {
             let bottom_phys = self.phys(end);
-            let _discarded = std::mem::replace(&mut self.screen[bottom_phys], Row::new(self.cols));
+            let _discarded =
+                std::mem::replace(&mut self.screen[bottom_phys], Row::with_bg(self.cols, bg));
 
             for i in (0..(end.0 - start.0)).rev() {
                 let dst = self.phys(start.offset(i + 1));
                 let src = self.phys(start.offset(i));
                 self.screen.swap(dst, src);
             }
-            let top_phys = self.phys(start);
-            self.screen[top_phys] = Row::new(self.cols);
         }
     }
 

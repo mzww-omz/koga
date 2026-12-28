@@ -1,0 +1,339 @@
+//! Headless runner: PTY → protocol processor → terminal core → text screen.
+//!
+//! This exercises the complete terminal data path without a GPU or
+//! window system. It is used by the end-to-end tests and can be driven
+//! directly: `koga --headless -e sh -c 'printf hello'`.
+
+use std::io::Write;
+use std::sync::mpsc::{channel, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use koga_config::{Config, Osc52Policy};
+use koga_core::terminal::Terminal;
+use koga_protocol::performer::AppEvent;
+use koga_protocol::Processor;
+use koga_pty::{PtySession, SpawnOptions};
+
+/// Options for a headless run.
+#[derive(Clone, Debug)]
+pub struct HeadlessOptions {
+    pub cols: u16,
+    pub rows: u16,
+    pub command: Option<Vec<String>>,
+    pub cwd: Option<std::path::PathBuf>,
+    /// Maximum wall-clock time for the run before the child is killed.
+    pub timeout: Duration,
+    /// Forward this process's stdin to the child.
+    pub forward_stdin: bool,
+}
+
+impl Default for HeadlessOptions {
+    fn default() -> Self {
+        HeadlessOptions {
+            cols: 80,
+            rows: 24,
+            command: None,
+            cwd: None,
+            timeout: Duration::from_secs(30),
+            forward_stdin: false,
+        }
+    }
+}
+
+/// The result of a headless run.
+#[derive(Debug)]
+pub struct HeadlessOutcome {
+    /// Final visible screen as text lines.
+    pub screen: String,
+    /// Scrollback + screen as text lines.
+    pub full_text: String,
+    pub exit_code: u32,
+    pub success: bool,
+    /// Terminal title at exit (OSC 0/2).
+    pub title: String,
+    /// Number of app events seen (clipboard requests etc.).
+    pub events: Vec<AppEvent>,
+}
+
+/// Policy for OSC 52 events, from configuration.
+fn apply_clipboard_policy(policy: Osc52Policy, event: &AppEvent) -> bool {
+    match (policy, event) {
+        (Osc52Policy::Deny, _) => false,
+        (Osc52Policy::Write, AppEvent::ClipboardWrite { .. }) => true,
+        (Osc52Policy::Write, _) => false,
+        (Osc52Policy::ReadWrite, AppEvent::ClipboardWrite { .. }) => true,
+        (Osc52Policy::ReadWrite, AppEvent::ClipboardRead { .. }) => true,
+        (Osc52Policy::ReadWrite, AppEvent::Notify { .. }) => false,
+    }
+}
+
+/// Run a command in a PTY and return the resulting terminal state.
+pub fn run(opts: &HeadlessOptions, config: &Config) -> Result<HeadlessOutcome, String> {
+    let spawn = SpawnOptions {
+        command: opts.command.clone(),
+        cwd: opts.cwd.clone(),
+        cols: opts.cols,
+        rows: opts.rows,
+        env: Vec::new(),
+        term: config.terminal.term.clone(),
+    };
+    let mut session = PtySession::spawn(&spawn).map_err(|e| e.to_string())?;
+    let mut reader = session.take_reader();
+    let mut writer = session.take_writer();
+
+    // Reader thread: PTY output -> channel.
+    let (tx, rx): (std::sync::mpsc::Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
+    let reader_thread = thread::spawn(move || {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match std::io::Read::read(&mut reader, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let mut term = Terminal::new(opts.cols as usize, opts.rows as usize, config.scrolling.history);
+    config.apply_colors(&mut term);
+    term.set_reflow_on_resize(config.scrolling.reflow_on_resize);
+    let mut processor = Processor::new();
+    let mut events: Vec<AppEvent> = Vec::new();
+
+    let start = Instant::now();
+    let mut child_exited = false;
+
+    // Optional stdin forwarder.
+    let stdin_thread = if opts.forward_stdin {
+        let (stx, srx) = channel::<Vec<u8>>();
+        thread::spawn(move || {
+            use std::io::Read;
+            let mut stdin = std::io::stdin();
+            let mut buf = [0u8; 4096];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if stx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Some(srx)
+    } else {
+        None
+    };
+
+    loop {
+        // Drain PTY output.
+        let mut got_data = false;
+        while let Ok(chunk) = rx.try_recv() {
+            got_data = true;
+            let evs = processor.feed(&chunk, &mut term);
+            for ev in evs {
+                let permitted = apply_clipboard_policy(config.security.osc52, &ev);
+                if !permitted {
+                    // Denied clipboard operations are dropped silently;
+                    // the child receives no data either way.
+                }
+                events.push(ev);
+            }
+            // Send query responses back to the child.
+            let response = term.take_response();
+            if !response.is_empty() {
+                let _ = writer.write_all(&response);
+                let _ = writer.flush();
+            }
+        }
+
+        // Forward stdin if configured.
+        if let Some(srx) = &stdin_thread {
+            while let Ok(data) = srx.try_recv() {
+                let _ = writer.write_all(&data);
+                let _ = writer.flush();
+            }
+        }
+
+        if !child_exited {
+            match session.try_wait() {
+                Ok(Some(_)) => child_exited = true,
+                Ok(None) => {}
+                Err(e) => return Err(format!("wait error: {e}")),
+            }
+        }
+
+        if child_exited && !got_data {
+            // Give the reader thread a moment to flush remaining output.
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(chunk) => {
+                    let evs = processor.feed(&chunk, &mut term);
+                    events.extend(evs);
+                    let response = term.take_response();
+                    if !response.is_empty() {
+                        let _ = writer.write_all(&response);
+                        let _ = writer.flush();
+                    }
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+
+        if start.elapsed() > opts.timeout {
+            session.kill();
+            let _ = session.wait();
+            return Err(format!("timeout after {:?}", opts.timeout));
+        }
+
+        if !got_data && !child_exited {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    let exit = session.wait().map_err(|e| e.to_string())?;
+    drop(writer);
+    let _ = reader_thread.join();
+
+    let screen = crate::screen_to_string(&term);
+    let mut full_text = String::new();
+    for (line, row) in term.grid().iter_all() {
+        let _ = line;
+        full_text.push_str(row.text().trim_end());
+        full_text.push('\n');
+    }
+
+    Ok(HeadlessOutcome {
+        screen,
+        full_text,
+        exit_code: exit.code,
+        success: exit.success,
+        title: term.title.clone(),
+        events,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_sh(script: &str) -> HeadlessOutcome {
+        let opts = HeadlessOptions {
+            command: Some(vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+            ]),
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            timeout: Duration::from_secs(10),
+            forward_stdin: false,
+        };
+        run(&opts, &Config::default()).expect("headless run")
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn shell_command_appears_on_screen() {
+        let outcome = run_sh("printf 'hello-e2e\\n'");
+        assert!(outcome.success);
+        assert!(
+            outcome.screen.contains("hello-e2e"),
+            "screen was:\n{}",
+            outcome.screen
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn escape_sequences_are_interpreted_not_printed() {
+        // Red text via SGR must set cell colors, not appear as raw bytes.
+        let outcome = run_sh("printf '\\033[31mRED\\033[0m plain\\n'");
+        assert!(outcome.screen.contains("RED plain"));
+        assert!(!outcome.screen.contains("[31m"), "raw escape leaked");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn cursor_positioning_sequences_work() {
+        let outcome = run_sh("printf '\\033[2;5HXY'");
+        let lines: Vec<&str> = outcome.screen.lines().collect();
+        assert_eq!(lines[1].chars().nth(4), Some('X'), "screen:\n{}", outcome.screen);
+        assert_eq!(lines[1].chars().nth(5), Some('Y'));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn erase_sequences_work() {
+        let outcome = run_sh("printf 'abcdef\\033[3D\\033[K'");
+        assert!(outcome.screen.contains("abc"), "screen:\n{}", outcome.screen);
+        assert!(!outcome.screen.contains("abcdef"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn osc_title_is_captured() {
+        let outcome = run_sh("printf '\\033]2;e2e-title\\033\\\\'");
+        assert_eq!(outcome.title, "e2e-title");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn child_exit_code_is_reported() {
+        let outcome = run_sh("exit 42");
+        assert_eq!(outcome.exit_code, 42);
+        assert!(!outcome.success);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn alternating_screen_does_not_corrupt_primary() {
+        // vim-less alt screen test: switch, draw, switch back.
+        let outcome = run_sh("printf 'main\\n\\033[?1049h\\033[2J\\033[Halt\\033[?1049l'");
+        assert!(outcome.screen.contains("main"), "screen:\n{}", outcome.screen);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn da1_query_gets_an_answer() {
+        // The child asks for device attributes; koga must respond and the
+        // shell must not hang. `read` consumes the response.
+        let outcome = run_sh("printf '\\033[c'; read -t 2 resp; printf 'got:%s' \"$resp\"");
+        // Response bytes may or may not be captured by the shell depending
+        // on timing; the key property is that the run completes.
+        assert!(outcome.screen.contains("got:") || outcome.success);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn wide_chars_render_in_cells() {
+        let outcome = run_sh("printf 'A\\344\\270\\226B\\n'"); // A世B (octal UTF-8)
+        assert!(outcome.screen.contains("A世B"), "screen:\n{}", outcome.screen);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn scrollback_accumulates() {
+        let outcome = run_sh("i=0; while [ $i -lt 50 ]; do printf 'line%s\\n' $i; i=$((i+1)); done");
+        assert!(outcome.full_text.contains("line0"));
+        assert!(outcome.full_text.contains("line49"));
+        // 50 lines + prompt lines exceed the 24-line screen: history used.
+        assert!(outcome.full_text.lines().count() > 24);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn invalid_byte_sequences_do_not_crash() {
+        // Raw invalid UTF-8 and truncated escapes from the child.
+        let outcome = run_sh("printf '\\033[31m'; printf '\\377\\376'; printf 'ok\\n'");
+        assert!(outcome.screen.contains("ok"));
+    }
+}

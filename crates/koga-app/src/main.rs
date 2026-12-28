@@ -1,1 +1,173 @@
-fn main() {}
+//! `koga` command line entry point.
+//!
+//! Usage:
+//!   koga [OPTIONS]
+//!
+//! Options:
+//!   --version              Print version and exit
+//!   --help                 Print this help and exit
+//!   --config <PATH>        Configuration file (default: XDG config path)
+//!   --working-directory <DIR>
+//!   --execute <CMD>...     Run CMD instead of the default shell
+//!   --check-config         Validate the configuration and exit
+//!   --print-default-config Print the default configuration and exit
+//!   --diagnostics          Print platform/renderer diagnostics and exit
+//!   --protocols <json|md>  Dump the protocol registry and exit
+//!   --headless             Run without a GUI (PTY + core + text output)
+
+use std::process::ExitCode;
+
+use koga_app::headless::{self, HeadlessOptions};
+use koga_config::Config;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn help() -> &'static str {
+    "koga — just a terminal, anywhere.
+
+USAGE:
+    koga [OPTIONS]
+
+OPTIONS:
+    --version              Print version and exit
+    --help                 Print this help and exit
+    --config <PATH>        Configuration file
+    --working-directory <DIR>
+                           Start the shell in DIR
+    --execute <CMD>...     Run CMD instead of the default shell
+    --check-config         Validate the configuration and exit
+    --print-default-config Print the default configuration and exit
+    --diagnostics          Print platform diagnostics and exit
+    --protocols <json|md>  Dump the protocol registry and exit
+    --headless             Run without a GUI; print the final screen as text
+
+The GUI runner (winit + Metal/OpenGL renderers) is under development;
+see docs/PLATFORM_SUPPORT.md for the current verification status."
+}
+
+fn main() -> ExitCode {
+    match real_main() {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("koga: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn real_main() -> Result<u8, String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut config_path = Config::default_path();
+    let mut working_dir: Option<std::path::PathBuf> = None;
+    let mut command: Option<Vec<String>> = None;
+    let mut headless = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "--version" => {
+                println!("koga {VERSION}");
+                return Ok(0);
+            }
+            "--help" | "-h" => {
+                println!("{}", help());
+                return Ok(0);
+            }
+            "--config" => {
+                i += 1;
+                config_path = std::path::PathBuf::from(
+                    args.get(i).ok_or("--config requires a path")?,
+                );
+            }
+            "--working-directory" => {
+                i += 1;
+                working_dir = Some(std::path::PathBuf::from(
+                    args.get(i).ok_or("--working-directory requires a path")?,
+                ));
+            }
+            "--execute" | "-e" => {
+                i += 1;
+                let rest: Vec<String> = args[i..].to_vec();
+                if rest.is_empty() {
+                    return Err("--execute requires a command".to_string());
+                }
+                command = Some(rest);
+                break;
+            }
+            "--check-config" => {
+                let cfg = Config::load(&config_path)
+                    .map_err(|e| format!("configuration error: {e}"))?;
+                cfg.validate()
+                    .map_err(|e| format!("configuration error: {e}"))?;
+                println!("{}: OK", config_path.display());
+                return Ok(0);
+            }
+            "--print-default-config" => {
+                print!("{}", Config::default().to_toml_pretty());
+                return Ok(0);
+            }
+            "--diagnostics" => {
+                print_diagnostics(&config_path);
+                return Ok(0);
+            }
+            "--protocols" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()) {
+                    Some("json") => println!("{}", koga_protocol::registry::to_json()),
+                    Some("md") | Some("markdown") => {
+                        println!("{}", koga_protocol::registry::to_markdown())
+                    }
+                    _ => return Err("--protocols requires json or md".to_string()),
+                }
+                return Ok(0);
+            }
+            "--headless" => headless = true,
+            other => return Err(format!("unknown argument: {other}")),
+        }
+        i += 1;
+    }
+
+    let config = Config::load_or_default(&config_path)
+        .map_err(|e| format!("configuration error: {e}"))?;
+
+    if headless {
+        let opts = HeadlessOptions {
+            cols: config.window.columns,
+            rows: config.window.lines,
+            command,
+            cwd: working_dir,
+            ..Default::default()
+        };
+        let outcome = headless::run(&opts, &config)?;
+        print!("{}", outcome.screen);
+        return Ok(if outcome.success { 0 } else { outcome.exit_code as u8 });
+    }
+
+    Err("no display available: the GUI runner is not yet implemented in this \
+         build. Use --headless to run a shell through the terminal core, or \
+         see docs/PLATFORM_SUPPORT.md for renderer status."
+        .to_string())
+}
+
+fn print_diagnostics(config_path: &std::path::Path) {
+    println!("koga diagnostics");
+    println!("  version:           {VERSION}");
+    println!("  os:                {}", std::env::consts::OS);
+    println!("  arch:              {}", std::env::consts::ARCH);
+    println!("  config path:       {}", config_path.display());
+    println!(
+        "  config status:     {}",
+        match Config::load_or_default(config_path) {
+            Ok(_) => "valid",
+            Err(_) => "INVALID",
+        }
+    );
+    println!("  renderer:          none (GUI runner not yet implemented)");
+    println!("  display backend:   none");
+    println!("  font backend:      none");
+    println!("  pty backend:       portable-pty (POSIX PTY / ConPTY)");
+    println!("  parser:            vte 0.14 (bounded OSC buffer)");
+    let (imp, part, not) = koga_protocol::registry::summary();
+    println!("  protocols:         {imp} implemented, {part} partial, {not} not implemented");
+    println!("  telemetry:         none (by design)");
+}

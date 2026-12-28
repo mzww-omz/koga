@@ -1,0 +1,24 @@
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                      ▄                         
+                     █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█                    
+                     █  █ █  █ █▀▀▀ █  █ █    █  █ █  █ █▀▀▀                    
+                     ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀                    
+                                                                                
+                       /update to upgrade to OpenCode 2.0                       
+                                                                                
+   ┃                                                                            
+   ┃  hello                                                                     
+   ┃                                                                            
+   ┃  Build · Big Pickle OpenCode                                               
+   ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  
+                                                   tab agents  ctrl+p commands  
+                                                                                
+                                                                                
+                                                                                
+            ● Tip Run /connect to add an AI provider and start coding           
+                                                                                
+  /home/coder/koga:main                                                 1.19.6  
+                                                                                

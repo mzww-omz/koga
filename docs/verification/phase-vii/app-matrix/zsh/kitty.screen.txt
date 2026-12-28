@@ -1,0 +1,20 @@
+cw-1f4eed68320e46dc817e7273% echo hello-world
+hello-world
+           %                                                                    cw-1f4eed68320e46dc817e7273% printf '\033[31mred\033[0m \033[1mbold\033[0m\n'
+red bold
+        %                                                                       cw-1f4eed68320e46dc817e7273% printf 'unicode: h\u00e9llo w\u00f6rld \u4e2d\u6587 \U0001F600\n'
+unicode: héllo wörld 中文 😀
+                            %                                                   cw-1f4eed68320e46dc817e7273% exit
+
+
+
+
+
+
+
+
+
+
+
+
+

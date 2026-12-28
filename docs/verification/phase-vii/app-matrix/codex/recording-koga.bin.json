@@ -1,0 +1,13 @@
+{
+  "scenario": "agent-startup",
+  "command": [
+    "sh",
+    "-c",
+    "env HOME=/tmp/koga-agent-home /home/coder/tools/node-agents/node_modules/.bin/codex"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-256color",
+  "bytes": 1564,
+  "marks": []
+}

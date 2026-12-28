@@ -1,0 +1,42 @@
+=== hardware/platform ===
+cpu: AMD Ryzen 9 9955HX 16-Core Processor
+cores: 4
+mem: 4194304 kB
+os: Linux cw-1f4eed68320e46dc817e7273 7.3.11-arch1-2 #1 SMP PREEMPT_DYNAMIC Thu, 24 Dec 2026 19:23:27 +0000 x86_64 x86_64 x86_64 GNU/Linux
+display: Xvfb :99 1920x1080x24 (software rendering, llvmpipe)
+koga: koga 0.1.0-alpha.1
+kitty: kitty 0.32.2 created by Kovid Goyal
+alacritty: alacritty 0.13.2
+methodology: 3 runs each, median reported; GUI lanes pinned 80x24
+
+workloads: big.txt=2360000 bytes/20000 lines; unicode.txt=146000 bytes/2000 lines
+
+=== PTY throughput (koga headless core, parser+grid, no rendering) ===
+runs: [0.072, 0.088, 0.097]
+median: 0.088s -> 27.0 MB/s (headless parse+grid)
+
+=== GUI startup time (time from launch to first mapped window) ===
+kitty startup: 0.517 0.746 0.501 s
+alacritty startup: 0.106 0.106 0.110 s
+koga startup: 0.053 0.053 0.057 s
+
+=== idle CPU% / RSS (10s sample, idle shell at 80x24) ===
+kitty: idle_cpu=1.30% rss=151412kB
+alacritty: idle_cpu=0.00% rss=126460kB
+koga: idle_cpu=0.10% rss=123812kB
+
+=== end-to-end: cat big.txt (2.6MB) inside each terminal, time to prompt return ===
+kitty cat 2.6MB:  0.0672824 0.0533591 0.0650412 s
+alacritty cat 2.6MB:  0.0843648 0.0980442 0.0701635 s
+koga cat 2.6MB:  0.0136957 0.00846259 0.00527616 s
+
+=== unicode-heavy: cat unicode.txt (2000 CJK/emoji lines) ===
+kitty unicode 2000 lines:  0.00121702 0.00134579 s
+alacritty unicode 2000 lines:  0.00898714 0.00599706 s
+koga unicode 2000 lines:  0.00299597 0.00172979 s
+
+=== large scrollback: 100k lines history, RSS after load (koga headless) ===
+
+=== done ===
+koga headless 100k lines (10600000 bytes via file): 0.28s wall, child maxrss=32440kB
+throughput: 38.3 MB/s

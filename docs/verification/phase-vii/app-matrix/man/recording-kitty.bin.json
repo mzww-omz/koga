@@ -1,0 +1,13 @@
+{
+  "scenario": "man-scroll",
+  "command": [
+    "sh",
+    "-c",
+    "man ls"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-kitty",
+  "bytes": 9817,
+  "marks": []
+}

@@ -1,0 +1,7 @@
+DIFFER: reference 24 lines vs koga 24 lines
+line 23:
+  ref : '                                                                               D'
+  koga: '                                                                               E'
+line 24:
+  ref : 'EFG'
+  koga: 'FG'

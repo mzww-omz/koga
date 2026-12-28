@@ -1,0 +1,13 @@
+{
+  "scenario": "btop-quit",
+  "command": [
+    "sh",
+    "-c",
+    "btop"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-kitty",
+  "bytes": 40804,
+  "marks": []
+}

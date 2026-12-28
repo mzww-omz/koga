@@ -1,0 +1,13 @@
+{
+  "scenario": "nnn-quit",
+  "command": [
+    "sh",
+    "-c",
+    "nnn /tmp/koga-files"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-kitty",
+  "bytes": 450,
+  "marks": []
+}

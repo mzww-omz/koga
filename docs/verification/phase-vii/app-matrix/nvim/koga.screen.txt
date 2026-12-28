@@ -1,0 +1,24 @@
+hello from vim
+second line
+line one
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+/tmp/koga-appval-edit.txt                                     3,1            All
+"/tmp/koga-appval-edit.txt" 3L, 36B written

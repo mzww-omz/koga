@@ -5,6 +5,64 @@ project specification; dates are commit dates. The project has not yet
 reached v0.1.0-beta.1 — see [docs/LIMITATIONS.md](docs/LIMITATIONS.md)
 for why.
 
+## Unreleased (Phase VII development)
+
+### Phase VII — differential compatibility & reconstruction
+
+Verified by differential testing against kitty 0.32.2 / xterm 390
+(screenshot differentials, DSR query probes, driven real-application
+sessions); evidence in `docs/verification/phase-vii/`. 12 root-caused
+defects fixed this phase; 351 tests pass; corpus 44 PASS / 3
+arbitrated KNOWN-DIFF / 0 FAIL; app matrix 22 PASS / 2 PARTIAL /
+0 FAIL across 24 real applications; 4 screenshot fixtures PASS.
+
+### Fixed
+
+- **SGR extended colors (critical)**: semicolon-form `38;5;N`,
+  `38;2;R;G;B`, `48;5;N` were never applied — parameters were
+  dispatched individually, so `38;5;196` set BLINK instead of color
+  and `38;2;0;…` reset the pen. All 256-color/truecolor applications
+  rendered wrong colors. Parameters are now reassembled per sequence;
+  colon-form color-space slot handled.
+- **Mixed-script shaping (critical)**: runs were shaped with the
+  first char's font but rasterized with per-char fallback fonts —
+  glyph IDs are font-specific, so mixed text (e.g. `AB中C`) rendered
+  .notdef boxes. Runs now split into face-homogeneous sub-runs.
+- **Font resolution**: families and per-char fallback now resolve
+  through fontconfig (`fc-match`, cached) on Linux/FreeBSD — generic
+  aliases honor system configuration (was: FreeMono instead of the
+  configured DejaVu Sans Mono; per-char fallback picked bitmap-only
+  Unifont → invisible CJK). `.ttc` collection indices honored.
+- **Blurred text**: glyph quads at fractional pixel positions were
+  bilinearly resampled by the atlas sampler. All scene geometry is
+  now pixel-snapped with shared cell edges, and cell metrics are
+  integers (cell width = ceil max ASCII advance, exactly kitty's
+  `calc_cell_width`); koga's geometry now matches kitty's exactly.
+- **Box drawing / block elements**: procedural rendering (light/
+  heavy/double lines, corners, tees, cross, half lines, all block
+  elements, quadrants, shades) — full-intensity, seamlessly
+  connecting lines instead of dim unhinted font glyphs.
+- **DECTCEM**: `CSI ? 25 l` now actually hides the cursor (renderer
+  consulted only DECSCUSR state, ignoring mode 25).
+- **GUI geometry**: `--cols/--rows` and `window.columns/lines` are
+  honored; the window is sized from real font metrics (was
+  hardcoded 808x488 producing an 84x30 grid for an 80x24 request).
+
+### Added
+
+- **Differential verification tooling** (`scripts/diff/`): corpus
+  runner, driven real-application matrix (24 apps incl. coding
+  agents vibe/opencode/codex in unauthenticated mode), screenshot
+  differential lane with cell-level semantic classification and
+  arbitration sidecars, DSR query arbitration probes, performance
+  measurements.
+- **macOS verification runner** (`scripts/macos/`): automated
+  checks + physical-hardware checklist; all macOS claims remain
+  PENDING-HARDWARE until run on a Mac.
+- **Diagnostic recording** (earlier in phase): `--diag-log`,
+  `--diag-metadata-only`, SIGUSR1 snapshot, bounded buffers,
+  redaction.
+
 ## Unreleased (Phase V development, after 0683109)
 
 ### Added

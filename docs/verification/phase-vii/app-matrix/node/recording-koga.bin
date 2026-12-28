@@ -1,0 +1,6 @@
+Welcome to Node.js v24.18.1.
+Type ".help" for more information.
+[1G[0J> [3Gconsole.log('hi', 1+1)
+hi [33m2[39m
+[90mundefined[39m
+[1G[0J> [3G.exit

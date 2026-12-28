@@ -1,0 +1,13 @@
+{
+  "scenario": "node-repl",
+  "command": [
+    "sh",
+    "-c",
+    "node"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-256color",
+  "bytes": 158,
+  "marks": []
+}

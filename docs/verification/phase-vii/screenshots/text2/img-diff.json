@@ -1,0 +1,30 @@
+{
+  "ref": "/tmp/shots/text2d/kitty.png",
+  "koga": "/tmp/shots/text2d/koga.png",
+  "cols": 80,
+  "rows": 24,
+  "cell_ref": [
+    10.0,
+    19.0
+  ],
+  "cell_koga": [
+    10.0,
+    19.0
+  ],
+  "ref_shape": [
+    456,
+    800,
+    3
+  ],
+  "koga_shape": [
+    456,
+    800,
+    3
+  ],
+  "tolerance": 24,
+  "semantic_differences": {},
+  "total_semantic_cells": 0,
+  "rasterization_cells": 20,
+  "pixels_within_tolerance_pct": 98,
+  "details": []
+}

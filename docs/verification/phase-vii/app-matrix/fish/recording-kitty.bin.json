@@ -1,0 +1,13 @@
+{
+  "scenario": "shell-basic",
+  "command": [
+    "sh",
+    "-c",
+    "fish --no-config"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-kitty",
+  "bytes": 1521,
+  "marks": []
+}

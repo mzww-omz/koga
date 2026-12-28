@@ -1,0 +1,24 @@
+/tmp/koga-files
+  󰉋 corpu│ 󰉋 subdir                               │aaa                         
+  󰉋 corpu│ 󰈙 alpha.txt                            │
+  󰉋 corpu│ 󰈙 beta.txt                             │
+  󰉋 corpu│ 󰈙 gamma.txt                            │
+  󰉋 corpu│                                        │
+  󰉋 ev-qu│                                        │
+  󰉋 ev-qu│                                        │
+  󰉋 ev-sg│                                        │
+  󰉋 ev-sm│                                        │
+  󰉋 fish.│                                        │
+  󰉋 fix  │                                        │
+  󰉋 jbm  │                                        │
+  󰉋 kitty│                                        │
+  󰉋 koga-│                                        │
+  󰉋 koga-│                                        │
+  󰉋 koga-│                                        │
+  󰉋 koga-│                                        │
+  󰉋 koga-│                                        │
+  󰉋 koga-│                                        │
+  󰉋 lazyg│                                        │
+  󰉋 lazyg│                                        │
+  󰉋 lazyg│                                        │
+ NOR  4B  alpha.txt                                -rw-r-----  50%   2/4  

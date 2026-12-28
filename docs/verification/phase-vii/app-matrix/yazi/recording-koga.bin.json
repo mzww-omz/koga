@@ -1,0 +1,13 @@
+{
+  "scenario": "yazi-quit",
+  "command": [
+    "sh",
+    "-c",
+    "/home/coder/tools/yazi-x86_64-unknown-linux-musl/yazi /tmp/koga-files"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-256color",
+  "bytes": 2483,
+  "marks": []
+}

@@ -1,0 +1,12 @@
+[koga-diag] run: os=linux arch=x86_64
+[koga-diag] run: font="monospace" size=12 fallbacks=0
+[koga-diag] event loop created
+[koga-diag] GL renderer: Mesa / llvmpipe (LLVM 20.1.2, 256 bits)
+[koga-diag] GL version: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5
+[koga-diag] GL surface: 808x488
+[koga-diag] window: physical=808x488 scale=1
+[koga-diag] font: px=16 cell=10x19 baseline=15 scale=1
+[koga-diag] resize window to fit 80x24 grid: 808x488 -> 800x456
+[koga-diag] pty: spawning cmd=Some(["sh", "-c", "stty raw -echo; cat '/tmp/fix/boxes2.bin'; printf '\\033[?25l'; sleep 30"]) cwd=None 80x24
+[koga-diag] pty: spawned ok (title="sh")
+koga: screenshot saved to /tmp/shots/boxes2d/koga.png

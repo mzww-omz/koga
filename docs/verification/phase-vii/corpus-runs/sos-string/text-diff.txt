@@ -1,0 +1,4 @@
+DIFFER: reference 1 lines vs koga 1 lines
+line 1:
+  ref : 'AgarbageB'
+  koga: 'AB'

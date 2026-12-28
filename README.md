@@ -7,7 +7,16 @@ It aims to be small in size, broad in compatibility, and beautiful in
 every cell — a fast, lightweight terminal that stays out of the way of
 your shell, your tools, and your workflow.
 
-> **Current status: v0.1.0-alpha.2+ (Phase III dev).** A working
+> **Current status: v0.1.0-alpha (Phase VII dev).** Differentially
+> verified against kitty/xterm: 351 tests, 47-fixture compatibility
+> corpus (44 PASS / 3 arbitrated known-diffs), 24-application driven
+> matrix (22 PASS / 2 PARTIAL), screenshot differentials with
+> cell-level semantic comparison — evidence in
+> [docs/verification/phase-vii](docs/verification/phase-vii).
+> macOS-specific behavior (Metal, Retina, JIS, IME) remains
+> PENDING-HARDWARE; see [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+>
+> **Previous status: v0.1.0-alpha.2+ (Phase III dev).** A working
 > graphical terminal: winit window, OpenGL renderer (Linux/Windows/BSD)
 > and Metal renderer (macOS), PTY integration, tabs, keyboard/mouse/IME
 > input, TOML config with hot reload, background images, color emoji

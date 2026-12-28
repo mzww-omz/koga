@@ -1,0 +1,7 @@
+[1m[7m%[27m[1m[0m                                                                                [0m[27m[24m[Jcw-1f4eed68320e46dc817e7273% [K[?2004heecho hello-world[?2004l
+hello-world
+[1m[7m%[27m[1m[0m                                                                                [0m[27m[24m[Jcw-1f4eed68320e46dc817e7273% [K[?2004hpprintf '\033[31mred\033[0m \033[1mbold\033[0m\n'[?2004l
+[31mred[0m [1mbold[0m
+[1m[7m%[27m[1m[0m                                                                                [0m[27m[24m[Jcw-1f4eed68320e46dc817e7273% [K[?2004hpprintf 'unicode: h\u00e9llo w\u00f6rld \u4e2d\u6587 [K  \U0001F600\n'[?2004l
+unicode: héllo wörld 中文 😀
+[1m[7m%[27m[1m[0m                                                                                [0m[27m[24m[Jcw-1f4eed68320e46dc817e7273% [K[?2004heexit[?2004l

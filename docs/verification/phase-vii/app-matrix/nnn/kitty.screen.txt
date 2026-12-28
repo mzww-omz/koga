@@ -1,0 +1,24 @@
+1 2 3 4 /tmp/koga-files
+
+ subdir/
+ alpha.txt
+ beta.txt
+ gamma.txt
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+2/4 2026-12-28 14:43 -rw-r----- 4B .txt

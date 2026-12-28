@@ -107,3 +107,27 @@ See the milestone structure in the master specification. Rules that
 apply to all contributions: no stubs reported as done, no unmeasured
 performance claims, no per-application hacks, regression tests for
 every fixed bug, small focused commits.
+
+## Phase VII additions (differential verification findings)
+
+- **No font hinting**: fontdue rasterizes unhinted; complex glyphs
+  (CJK) render dimmer than freetype-hinted references (kitty). Same
+  characters, colors, and positions; stroke intensity differs. A
+  hinting rasterizer or stem-darkening pass is future work.
+- **Partial procedural box drawing**: dashed lines, arcs, diagonals,
+  and mixed single/double variants render from the font (dimmer than
+  the procedural light/heavy/double lines).
+- **OSC 7501 (color-scheme query) unanswered**: apps that query it
+  (e.g. Mistral Vibe at startup) wait for their timeout. kitty 0.32.2
+  also does not answer it.
+- **ZWJ emoji width follows current spec** (whole cluster = 2 cells,
+  UAX #29 GB11); kitty 0.32.2 and xterm 390 split the cluster (4
+  cells). Arbitrated in docs/verification/phase-vii/DEFECTS.md A1.
+- **macOS verification pending hardware**: Metal rendering, Retina
+  scaling, JIS keyboard, Japanese IME, native text input, clipboard,
+  focus/modifier/Backspace-Delete behavior are UNTESTED on hardware;
+  run scripts/macos/verify-macos.sh on a Mac and complete
+  scripts/macos/README.md before claiming them.
+- **Reference coverage**: WezTerm/Ghostty could not be downloaded
+  (404) in the verification environment; macOS Terminal.app
+  unavailable on Linux.

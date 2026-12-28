@@ -1,0 +1,13 @@
+{
+  "scenario": "unicode-demo",
+  "command": [
+    "sh",
+    "-c",
+    "bash --norc -i"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-kitty",
+  "bytes": 129,
+  "marks": []
+}

@@ -1,0 +1,4 @@
+{
+  "cells": [[2, 7], [2, 8], [2, 9], [2, 10]],
+  "reason": "ZWJ emoji sequence cell width: kitty 0.32.2 and xterm 390 advance 4 cells for U+1F469 U+200D U+1F4BB (splitting the grapheme cluster), koga advances 2 (whole cluster per UAX #29 GB11 + emoji width 2, matching modern terminals). Verified by DSR probe: scripts/diff/step-diff.sh emoji-width (evidence: docs/verification/phase-vii/query-diffs/emoji-width). koga follows the current Unicode spec; the reference versions predate grapheme-cluster emoji sizing."
+}

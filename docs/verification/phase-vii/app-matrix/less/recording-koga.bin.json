@@ -1,0 +1,13 @@
+{
+  "scenario": "less-scroll",
+  "command": [
+    "sh",
+    "-c",
+    "bash -c 'seq 1 200 | less'"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-256color",
+  "bytes": 295,
+  "marks": []
+}

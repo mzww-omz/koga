@@ -1,0 +1,13 @@
+{
+  "scenario": "ranger-quit",
+  "command": [
+    "sh",
+    "-c",
+    "ranger /tmp/koga-files"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-kitty",
+  "bytes": 1629,
+  "marks": []
+}

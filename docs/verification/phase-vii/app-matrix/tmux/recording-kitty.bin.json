@@ -1,0 +1,13 @@
+{
+  "scenario": "tmux-basic",
+  "command": [
+    "sh",
+    "-c",
+    "tmux -L koga-test-411222 new-session"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-kitty",
+  "bytes": 2621,
+  "marks": []
+}

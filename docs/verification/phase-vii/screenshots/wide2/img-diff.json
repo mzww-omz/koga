@@ -1,0 +1,57 @@
+{
+  "ref": "/tmp/shots/wide2e/kitty.png",
+  "koga": "/tmp/shots/wide2e/koga.png",
+  "cols": 80,
+  "rows": 24,
+  "cell_ref": [
+    10.0,
+    19.0
+  ],
+  "cell_koga": [
+    10.0,
+    19.0
+  ],
+  "ref_shape": [
+    456,
+    800,
+    3
+  ],
+  "koga_shape": [
+    456,
+    800,
+    3
+  ],
+  "tolerance": 24,
+  "semantic_differences": {},
+  "total_semantic_cells": 0,
+  "rasterization_cells": 10,
+  "known_diffs": [
+    {
+      "row": 2,
+      "col": 7,
+      "class": "extra_glyph",
+      "magnitude": 72
+    },
+    {
+      "row": 2,
+      "col": 8,
+      "class": "extra_glyph",
+      "magnitude": 64
+    },
+    {
+      "row": 2,
+      "col": 9,
+      "class": "missing_glyph",
+      "magnitude": 69
+    },
+    {
+      "row": 2,
+      "col": 10,
+      "class": "missing_glyph",
+      "magnitude": 62
+    }
+  ],
+  "arbitration_reason": "ZWJ emoji sequence cell width: kitty 0.32.2 and xterm 390 advance 4 cells for U+1F469 U+200D U+1F4BB (splitting the grapheme cluster), koga advances 2 (whole cluster per UAX #29 GB11 + emoji width 2, matching modern terminals). Verified by DSR probe: scripts/diff/step-diff.sh emoji-width (evidence: docs/verification/phase-vii/query-diffs/emoji-width). koga follows the current Unicode spec; the reference versions predate grapheme-cluster emoji sizing.",
+  "pixels_within_tolerance_pct": 99,
+  "details": []
+}

@@ -1,0 +1,8 @@
+print-A 1b5b313b3252
+print-grin 1b5b313b3452
+print-zwj-woman-laptop 1b5b313b3852
+print-flag-US 1b5b313b313052
+print-cjk 1b5b313b313252
+print-combining-e-acute 1b5b313b313352
+print-Z 1b5b313b313452
+END 

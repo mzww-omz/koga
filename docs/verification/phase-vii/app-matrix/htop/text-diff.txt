@@ -1,0 +1,46 @@
+DIFFER: reference 24 lines vs koga 24 lines
+line 3:
+  ref : '    1[offl]   5[offl]  9[offl] 13[offl]  17[offl]  21[39.9]  25[offl] 29[35.4]'
+  koga: '    1[offl]   5[offl]  9[offl] 13[offl]  17[offl]  21[46.4]  25[offl] 29[47.1]'
+line 4:
+  ref : '    2[offl]   6[41.9] 10[offl] 14[offl]  18[offl]  22[offl]  26[offl] 30[48.5]'
+  koga: '    2[offl]   6[35.9] 10[offl] 14[offl]  18[offl]  22[offl]  26[offl] 30[28.0]'
+line 6:
+  ref : '  Mem[|||||||||||||||||||||1.34G/4.00G] Tasks: 61, 219 thr, 0 kthr; 24 running'
+  koga: '  Mem[|||||||||||||||||||||1.29G/4.00G] Tasks: 60, 209 thr, 0 kthr; 13 running'
+line 7:
+  ref : '  Swp[||||||||||||||||      668M/2.00G] Load average: 15.34 13.29 12.60'
+  koga: '  Swp[||||||||||||||||      668M/2.00G] Load average: 15.40 13.34 12.62'
+line 8:
+  ref : '                                        Uptime: 05:01:46'
+  koga: '                                        Uptime: 05:01:53'
+line 12:
+  ref : ' 207819 coder       20   0  522M 32224  7040 S   0.0  0.8  0:00.00 vibe --auto-a'
+  koga: ' 207812 coder       20   0  873M  357M 20656 S   0.0  8.7  0:00.00 vibe-app-serv'
+line 13:
+  ref : ' 207827 coder       20   0  873M  357M 20656 S   0.0  8.7  0:00.00 vibe-app-serv'
+  koga: ' 207819 coder       20   0  522M 32224  7040 S   0.0  0.8  0:00.00 vibe --auto-a'
+line 14:
+  ref : ' 207891 coder       20   0  873M  357M 20656 S   0.0  8.7  0:00.55 vibe-app-serv'
+  koga: ' 207827 coder       20   0  873M  357M 20656 S   0.0  8.7  0:00.00 vibe-app-serv'
+line 15:
+  ref : ' 222318 coder       25   5  207M 66584 50164 S   0.0  1.6  0:15.38 Xvfb :99 -scr'
+  koga: ' 207891 coder       20   0  873M  357M 20656 S   0.0  8.7  0:00.55 vibe-app-serv'
+line 16:
+  ref : ' 233240 root        20   0 1972M 37420  8204 S   0.0  0.9  0:03.52 /usr/bin/cont'
+  koga: ' 222318 coder       25   5  206M 65080 48868 S   0.0  1.6  0:15.39 Xvfb :99 -scr'
+line 17:
+  ref : ' 244323 70          20   0  181M 52924 51428 S   0.0  1.3  0:00.52 postgres: exa'
+  koga: ' 233240 root        20   0 1972M 37420  8204 S   0.0  0.9  0:03.53 /usr/bin/cont'
+line 18:
+  ref : ' 301480 root        20   0 1204M  4112  1440 S   0.0  0.1  0:00.12 /usr/bin/cont'
+  koga: ' 244323 70          20   0  181M 52924 51428 S   0.0  1.3  0:00.52 postgres: exa'
+line 19:
+  ref : ' 393288 coder       20   0  873M  357M 20656 S   0.0  8.7  0:00.00 vibe-app-serv'
+  koga: ' 301480 root        20   0 1204M  4112  1440 S   0.0  0.1  0:00.12 /usr/bin/cont'
+line 20:
+  ref : ' 407574 70          20   0  183M  132M  128M S   0.0  3.2  0:00.19 postgres: exa'
+  koga: ' 393288 coder       20   0  873M  357M 20656 S   0.0  8.7  0:00.00 vibe-app-serv'
+line 21:
+  ref : ' 408423 70          20   0  183M  137M  133M S   0.0  3.4  0:00.16 postgres: exa'
+  koga: ' 407574 70          20   0  183M  132M  128M S   0.0  3.2  0:00.19 postgres: exa'

@@ -1,0 +1,1 @@
+PASS (text grid identical to kitty at 80x24)

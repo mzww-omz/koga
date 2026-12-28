@@ -1,0 +1,13 @@
+{
+  "scenario": "vim-edit",
+  "command": [
+    "sh",
+    "-c",
+    "nvim -u NONE /tmp/koga-appval-edit.txt"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-256color",
+  "bytes": 832,
+  "marks": []
+}

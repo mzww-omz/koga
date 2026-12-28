@@ -1,0 +1,4 @@
+PASS vibe
+PASS opencode
+PASS codex
+=== app matrix summary: PASS=3 PARTIAL=0 FAIL=0 BLOCKED=0 ===

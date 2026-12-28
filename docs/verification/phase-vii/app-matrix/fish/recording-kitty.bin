@@ -1,0 +1,14 @@
+]0;[cw-1f4eed6] ~/koga[30m(B[mcoder(B[m@cw-1f4eed68320e46dc817e7273(B[m ~/koga(B[m (main)(B[m> [K[49Cecho [54Chello-world[65C[16Decho hello-world[65C
+[30m(B[m]0;[cw-1f4eed6] echo hello-world ~/koga[30m(B[mhello-world
+[2m⏎(B[m                                                                               ⏎ [K]0;[cw-1f4eed6] ~/koga[30m(B[mcoder(B[m@cw-1f4eed68320e46dc817e7273(B[m ~/koga(B[m (main)(B[m> [K[49Cprintf [56C'\033[31mred\033[0m [76C\033[1mbold\033[0m\n'[A
+[17C[A[32Cprintf '\033[31mred\033[0m \033[1mbold\033[0m\n'[A
+[17C
+[30m(B[m]0;[cw-1f4eed6] printf '\033[31mred\ ~/koga[30m(B[m[31mred[0m [1mbold[0m
+[2m⏎(B[m                                                                               ⏎ [K]0;[cw-1f4eed6] ~/koga[30m(B[mcoder(B[m@cw-1f4eed68320e46dc817e7273(B[m ~/koga(B[m (main)(B[m> [K[49Cprintf [56C'unicode: [66Ch\u00e9llo [77Cw\u00f6rld [A
+[8C\u4e2d\u6587 [A
+[21C\U0001F600\n'[A
+[34C[A[15Cprintf 'unicode: h\u00e9llo w\u00f6rld \u4e2d\u6587 \U0001F600\n'[A
+[34C
+[30m(B[m]0;[cw-1f4eed6] printf 'unicode: h\u ~/koga[30m(B[municode: héllo wörld 中文 😀
+[2m⏎(B[m                                                                               ⏎ [K]0;[cw-1f4eed6] ~/koga[30m(B[mcoder(B[m@cw-1f4eed68320e46dc817e7273(B[m ~/koga(B[m (main)(B[m> [K[49Cexit[53C
+[30m(B[m]0;[cw-1f4eed6] exit ~/koga[30m(B[m[30m(B[m

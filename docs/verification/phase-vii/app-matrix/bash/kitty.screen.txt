@@ -1,0 +1,24 @@
+bash-5.2$ 
+hello-world
+           bash-5.2$ 
+red bold
+        bash-5.2$ 
+unicode: héllo wörld 中文 😀
+                            bash-5.2$ 
+exit
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

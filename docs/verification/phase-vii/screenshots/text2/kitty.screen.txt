@@ -1,0 +1,24 @@
+BOLD ITALIC DIM INVERSE
+underline double curly dotted dashed
+strike red256 greenRGB blueBG
+boldred brightblack brightwhite
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

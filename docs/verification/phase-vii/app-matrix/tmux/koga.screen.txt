@@ -1,0 +1,24 @@
+coder@cw-1f4eed68320e46dc817e7273:~/koga% echo second-window
+second-window
+coder@cw-1f4eed68320e46dc817e7273:~/koga%
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[0] 1:zsh- 2:zsh*                        "cw-1f4eed68320e46dc81" 14:42 28-Dec-26

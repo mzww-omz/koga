@@ -1,0 +1,13 @@
+{
+  "scenario": "nano-edit",
+  "command": [
+    "sh",
+    "-c",
+    "nano /tmp/koga-appval-nano.txt"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-256color",
+  "bytes": 777,
+  "marks": []
+}

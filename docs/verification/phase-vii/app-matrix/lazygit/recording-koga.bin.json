@@ -1,0 +1,13 @@
+{
+  "scenario": "lazygit-quit",
+  "command": [
+    "sh",
+    "-c",
+    "bash -c 'cd /tmp/koga-gitlab && /home/coder/tools/lazygit'"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-256color",
+  "bytes": 79087,
+  "marks": []
+}

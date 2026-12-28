@@ -1,0 +1,13 @@
+{
+  "scenario": "fzf-select",
+  "command": [
+    "sh",
+    "-c",
+    "bash -c 'printf \"one\\ntwo\\nthree\\n\" | fzf'"
+  ],
+  "cols": 80,
+  "rows": 24,
+  "term": "xterm-256color",
+  "bytes": 7814,
+  "marks": []
+}

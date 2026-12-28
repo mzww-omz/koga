@@ -212,19 +212,22 @@ log ""
 
 # --- 6. large scrollback memory ---------------------------------------------
 log "=== large scrollback: 100k lines history, RSS after load (koga headless) ==="
-python3 - <<'PY' | tee -a "$RAW"
-import subprocess, time, os, resource
+python3 - "$OUT" "$KOGA" <<'PY' | tee -a "$RAW"
+import subprocess, time, os, resource, sys
+out, koga = sys.argv[1], sys.argv[2]
 line = "scrollback line content 0123456789 " * 3 + "\n"
-data = line * 100000  # ~4MB, 100k lines
+data = line * 100000  # ~10MB, 100k lines
+path = os.path.join(out, "scrollback.txt")
+with open(path, "w") as f:
+    f.write(data)
 t0 = time.time()
-p = subprocess.run(["/home/coder/koga/target/release/koga", "--headless",
-                    "--cols", "80", "--rows", "24", "-e", "sh", "-c",
-                    f"printf '%s' '{data}'"],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+subprocess.run([koga, "--headless", "--cols", "80", "--rows", "24",
+                "-e", "sh", "-c", f"cat '{path}'"],
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 el = time.time() - t0
 ru = resource.getrusage(resource.RUSAGE_CHILDREN)
-print(f"koga headless 100k lines ({len(data)} bytes): {el:.2f}s wall, "
-      f"child maxrss={ru.ru_maxrss}kB")
+print(f"koga headless 100k lines ({len(data)} bytes via file): {el:.2f}s wall, "
+      f"child maxrss={ru.ru_maxrss}kB, {len(data)/el/1e6:.1f} MB/s")
 PY
 log ""
 log "=== done ==="

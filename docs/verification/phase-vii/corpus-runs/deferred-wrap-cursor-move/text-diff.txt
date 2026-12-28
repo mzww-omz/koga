@@ -1,0 +1,7 @@
+DIFFER: reference 2 lines vs koga 1 lines
+line 1:
+  ref : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaB'
+  koga: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaBC'
+line 2:
+  ref : 'C'
+  koga: '<missing>'

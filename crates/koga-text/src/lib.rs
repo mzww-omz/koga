@@ -25,6 +25,7 @@ use fontdb::{Database, Family, Query, Style, Weight};
 
 pub mod atlas;
 pub mod cbdt;
+pub mod sbix;
 pub mod shape;
 
 pub use atlas::{AtlasPage, CachedGlyph, GlyphCache};
@@ -106,7 +107,15 @@ struct ColorFace {
     family: String,
     data: Arc<[u8]>,
     face_index: u32,
-    strike: cbdt::CblcStrike,
+    source: ColorSource,
+}
+
+/// Color bitmap table format of a face.
+enum ColorSource {
+    /// CBDT/CBLC (Noto Color Emoji, Segoe UI Emoji).
+    Cbdt(cbdt::CblcStrike),
+    /// sbix (Apple Color Emoji).
+    Sbix(sbix::SbixFont),
 }
 
 /// A color glyph ready to draw: atlas placement plus where to put it
@@ -574,21 +583,23 @@ impl FontSystem {
             let loaded = self.db.with_face_data(fid, |data, index| {
                 let face = ttf_parser::Face::parse(data, index).ok()?;
                 face.glyph_index(c)?;
-                let strike = cbdt::CblcStrike::parse(data)?;
+                let source = cbdt::CblcStrike::parse(data)
+                    .map(ColorSource::Cbdt)
+                    .or_else(|| sbix::SbixFont::parse(data).map(ColorSource::Sbix))?;
                 let fam = self
                     .db
                     .face(fid)
                     .and_then(|f| f.families.first().map(|n| n.0.clone()))
                     .unwrap_or_default();
-                Some((data.to_vec(), index, fam, strike))
+                Some((data.to_vec(), index, fam, source))
             });
-            if let Some(Some((data, index, fam, strike))) = loaded {
+            if let Some(Some((data, index, fam, source))) = loaded {
                 let idx = self.color_faces.len();
                 self.color_faces.push(ColorFace {
                     family: fam,
                     data: Arc::from(data.into_boxed_slice()),
                     face_index: index,
-                    strike,
+                    source,
                 });
                 return Some(idx);
             }
@@ -613,7 +624,12 @@ impl FontSystem {
         {
             let (png, img_w, img_h) = {
                 let face = &self.color_faces[face_idx];
-                let img = face.strike.glyph_png(face.data.as_ref(), glyph_id)?;
+                let img = match &face.source {
+                    ColorSource::Cbdt(strike) => strike.glyph_png(face.data.as_ref(), glyph_id)?,
+                    ColorSource::Sbix(font) => {
+                        font.glyph_png(face.data.as_ref(), glyph_id, box_w.max(box_h) as u32)?
+                    }
+                };
                 (img.png.to_vec(), img.width, img.height)
             };
             if img_w == 0 || img_h == 0 {

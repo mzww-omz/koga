@@ -92,11 +92,12 @@ koga --config <(printf '[terminal]\nterm = "xterm-256color"\n')
 - **Not yet run on real hardware** — see the verification table above.
 - `--screenshot` (smoke-test flag) is not implemented on the Metal
   backend yet; use macOS screenshot UI (Cmd+Shift+4) instead.
-- Color emoji: Apple Color Emoji uses the **sbix** format, which is not
-  yet supported (koga decodes CBDT/CBLC PNG strikes — Noto Color Emoji
-  on Linux, Segoe UI Emoji on Windows). On macOS, emoji currently
-  render via monochrome outline fallback fonts or as tofu. See
-  `docs/LIMITATIONS.md`.
+- Color emoji: sbix (Apple Color Emoji) support is implemented
+  (PNG graphic type, strike selection by target size) and parser-tested
+  with a synthetic font, but **not yet verified against the real Apple
+  Color Emoji font** — please check emoji rendering on first run and
+  report via `scripts/diagnose-macos.sh`. CBDT/CBLC (Noto/Segoe) is
+  verified on Linux. See `docs/LIMITATIONS.md`.
 - Tabs, config hot-reload and image protocols (SIXEL/Kitty/iTerm2) are
   still in progress; check `docs/LIMITATIONS.md` for the current list.
 - IME: preedit text is displayed as an overlay and committed text is

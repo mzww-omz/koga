@@ -9,6 +9,12 @@ for why.
 
 ### Added
 
+- **sbix color emoji support** (Apple Color Emoji): bounds-checked
+  sbix table parser with strike selection by target size, integrated
+  into the shared color-glyph pipeline (same PNG decode + color atlas
+  as CBDT). Parser-tested with a synthetic font; real-font verification
+  on macOS still pending (no macOS host here).
+
 - **Inline image protocols displayed in the GUI** (verified with
   screenshots on Xvfb): SIXEL (DCS decoder: raster attributes, color
   registers, repeats, bands; advertised in DA1), Kitty graphics

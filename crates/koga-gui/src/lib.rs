@@ -662,6 +662,13 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                             || (std::mem::take(&mut committed)
                                 && matches!(event.logical_key, Key::Named(NamedKey::Enter)));
                         if !consumed && event.state == winit::event::ElementState::Pressed {
+                            #[cfg(target_os = "macos")]
+                            if app.backend.surface.profile {
+                                app.backend
+                                    .surface
+                                    .input_time
+                                    .get_or_insert_with(|| objc2_quartz_core::CACurrentMediaTime());
+                            }
                             app.on_key(&event);
                         }
                     }
@@ -672,6 +679,13 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                             && matches!(&ime, Ime::Preedit(text, _) if text.is_empty())
                             && !app.tabs[app.active].ime.preedit.is_empty();
                         committed = cfg!(target_os = "macos") && matches!(&ime, Ime::Commit(_));
+                        #[cfg(target_os = "macos")]
+                        if app.backend.surface.profile {
+                            app.backend
+                                .surface
+                                .input_time
+                                .get_or_insert_with(|| objc2_quartz_core::CACurrentMediaTime());
+                        }
                         app.on_ime(ime);
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
@@ -1147,6 +1161,10 @@ impl App {
             search: self.search_view(),
         };
         let start = Instant::now();
+        #[cfg(target_os = "macos")]
+        {
+            self.backend.surface.model_time = objc2_quartz_core::CACurrentMediaTime();
+        }
         let scene = build_scene(&tab.term, &mut self.fs, &self.render_cfg, &view);
         let model = start.elapsed();
         self.backend.render(&scene, &self.fs);

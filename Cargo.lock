@@ -831,11 +831,13 @@ dependencies = [
 name = "koga-render-metal"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "block2 0.6.2",
  "koga-render",
  "koga-text",
  "objc2 0.6.5",
  "objc2-foundation",
  "objc2-metal",
+ "objc2-quartz-core",
 ]
 
 [[package]]

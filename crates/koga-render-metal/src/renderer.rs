@@ -148,6 +148,8 @@ pub struct MetalRenderer {
     color_atlas_uploaded_writes: Vec<u64>,
     /// Uploaded image textures keyed by SceneImage id.
     image_textures: std::collections::HashMap<u64, Retained<ProtocolObject<dyn MTLTexture>>>,
+    /// Optional host timestamps for input, model start and drawable acquisition.
+    pub timing: Option<(f64, f64, f64)>,
     /// Committed command buffers not yet known to have completed.
     in_flight: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     width: u32,
@@ -221,6 +223,7 @@ impl MetalRenderer {
             color_atlas_textures: Vec::new(),
             color_atlas_uploaded_writes: Vec::new(),
             image_textures: std::collections::HashMap::new(),
+            timing: None,
             in_flight: Vec::new(),
             width: 1,
             height: 1,
@@ -661,6 +664,33 @@ impl MetalRenderer {
 
         encoder.endEncoding();
         command_buffer.presentDrawable(drawable);
+        if let Some((input, model, acquire)) = self.timing.take() {
+            use objc2_quartz_core::CACurrentMediaTime as now;
+            let id = drawable.drawableID();
+            let submit = now();
+            let completed = block2::RcBlock::new(
+                move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                    // Metal supplies a live command buffer for this callback.
+                    let buffer = unsafe { buffer.as_ref() };
+                    eprintln!(
+                        "gpu {id} {submit:.9} {:.9} {:.9}",
+                        buffer.GPUStartTime(),
+                        buffer.GPUEndTime()
+                    );
+                },
+            );
+            let presented =
+                block2::RcBlock::new(move |frame: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+                    // The drawable is valid for the duration of the handler.
+                    let time = unsafe { frame.as_ref() }.presentedTime();
+                    eprintln!("present {id} {input:.9} {model:.9} {acquire:.9} {time:.9}");
+                });
+            // Metal copies both blocks and owns them until invocation.
+            unsafe {
+                command_buffer.addCompletedHandler(block2::RcBlock::as_ptr(&completed));
+                drawable.addPresentedHandler(block2::RcBlock::as_ptr(&presented));
+            }
+        }
         command_buffer.commit();
         self.in_flight.push(command_buffer.clone());
 

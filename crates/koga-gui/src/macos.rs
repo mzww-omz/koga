@@ -31,6 +31,9 @@ pub struct MetalSurface {
     layer: Retained<CAMetalLayer>,
     renderer: MetalRenderer,
     frames_presented: u64,
+    pub input_time: Option<f64>,
+    pub model_time: f64,
+    pub profile: bool,
 }
 
 impl MetalSurface {
@@ -97,6 +100,9 @@ impl MetalSurface {
             layer,
             renderer,
             frames_presented: 0,
+            input_time: None,
+            model_time: 0.0,
+            profile: std::env::var("KOGA_PROFILE").as_deref() == Ok("1"),
         })
     }
 
@@ -114,6 +120,7 @@ impl MetalSurface {
     /// Render one frame and present it. Called only when the app has
     /// damage (event-driven; no fixed FPS loop).
     pub fn render(&mut self, scene: &Scene, fs: &FontSystem) {
+        let acquire = objc2_quartz_core::CACurrentMediaTime();
         let Some(drawable) = self.layer.nextDrawable() else {
             // No drawable available right now (e.g. window occluded);
             // skip the frame rather than blocking.
@@ -133,6 +140,13 @@ impl MetalSurface {
         // Upcast CAMetalDrawable -> MTLDrawable for presentDrawable.
         let drawable_ref: &ProtocolObject<dyn CAMetalDrawable> = &drawable;
         let md: &ProtocolObject<dyn MTLDrawable> = drawable_ref.as_ref();
+        if self.profile {
+            self.renderer.timing = Some((
+                self.input_time.take().unwrap_or_default(),
+                self.model_time,
+                acquire,
+            ));
+        }
         self.renderer.render(scene, fs, &texture, md);
         self.frames_presented += 1;
         if self.frames_presented == 1 {

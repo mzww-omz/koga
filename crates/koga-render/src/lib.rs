@@ -191,7 +191,12 @@ impl Scene {
     pub fn glyph_count(&self) -> usize {
         self.items
             .iter()
-            .filter(|i| matches!(i, RenderItem::Glyph { .. }))
+            .filter(|i| {
+                matches!(
+                    i,
+                    RenderItem::Glyph { .. } | RenderItem::OverlayGlyph { .. }
+                )
+            })
             .count()
     }
 }
@@ -283,6 +288,13 @@ pub struct ImeComposition {
     pub preedit: String,
     /// Byte offset of the cursor within the preedit (for the caret).
     pub cursor_byte: Option<usize>,
+}
+
+impl ImeComposition {
+    pub fn caret_column(&self, policy: koga_core::unicode::WidthPolicy) -> Option<usize> {
+        let prefix = self.preedit.get(..self.cursor_byte?)?;
+        Some(prefix.chars().map(|c| policy.char_width(c)).sum())
+    }
 }
 
 /// One tab in the tab bar (app-level UI rendered into the shared scene).
@@ -562,6 +574,7 @@ pub fn build_scene(
     // xterm: CSI ? 25 l hides the cursor visually).
     if view.scroll_offset == 0
         && term.cursor().visible
+        && view.ime.as_ref().is_none_or(|ime| ime.preedit.is_empty())
         && term.modes.cursor_visible
         && (view.focused || cfg.cursor_style != CursorStyle::Hidden)
     {
@@ -1620,21 +1633,28 @@ fn push_ime(
     let color = Rgba::from_rgb(cfg.foreground, 1.0);
 
     // Background band behind the composition.
-    let width = ime.preedit.chars().count() as f32 * cw;
-    scene.items.push(RenderItem::Rect {
+    let policy = term.width_policy();
+    let width = ime
+        .preedit
+        .chars()
+        .map(|c| policy.char_width(c))
+        .sum::<usize>() as f32
+        * cw;
+    scene.items.push(RenderItem::OverlayRect {
         x: x0,
         y,
         w: width.max(cw),
         h: ch,
-        color: Rgba::from_rgb(cfg.background, 0.85),
+        color: Rgba::from_rgb(cfg.background, 1.0),
     });
 
     // Draw preedit glyphs cell by cell (composition is transient; cell
     // snapping keeps it simple and aligned).
     let mut cx = x0;
     for c in ime.preedit.chars() {
+        let advance = policy.char_width(c) as f32 * cw;
         let Some(face) = fs.resolve_char(c, false, false) else {
-            cx += cw;
+            cx += advance;
             continue;
         };
         let gid = fs.face_glyph(face, c);
@@ -1643,7 +1663,7 @@ fn push_ime(
                 let (u0, v0, u1, v1) = cached.uv_rect();
                 let gx = (cx + cached.bearing_x).round();
                 let gy = (y + m.baseline - (cached.bearing_y + cached.height as f32)).round();
-                scene.items.push(RenderItem::Glyph {
+                scene.items.push(RenderItem::OverlayGlyph {
                     page: cached.page,
                     u0,
                     v0,
@@ -1657,16 +1677,25 @@ fn push_ime(
                 });
             }
         }
-        cx += cw;
+        cx += advance;
     }
     // Underline the whole composition.
-    scene.items.push(RenderItem::Rect {
+    scene.items.push(RenderItem::OverlayRect {
         x: x0,
         y: y + ch - 2.0,
         w: width.max(cw),
         h: 1.5,
         color,
     });
+    if let Some(caret) = ime.caret_column(policy) {
+        scene.items.push(RenderItem::OverlayRect {
+            x: x0 + caret as f32 * cw,
+            y,
+            w: 2.0,
+            h: ch,
+            color,
+        });
+    }
 }
 
 /// Floats per rect vertex: x, y, r, g, b, a.

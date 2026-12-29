@@ -238,6 +238,39 @@ fn ime_composition_draws_preedit() {
 }
 
 #[test]
+fn ime_caret_uses_cell_width_and_valid_utf8_boundaries() {
+    let mut ime = ImeComposition {
+        preedit: "a日本".into(),
+        cursor_byte: Some("a日".len()),
+    };
+    let policy = koga_core::WidthPolicy::default();
+    assert_eq!(ime.caret_column(policy), Some(3));
+    ime.cursor_byte = Some(2);
+    assert_eq!(ime.caret_column(policy), None);
+}
+
+#[test]
+fn erase_rebuilds_scene_without_stale_glyphs() {
+    let Some(mut fs) = test_fs() else { return };
+    let mut t = Terminal::new(80, 24, 0);
+    let cfg = RenderConfig::default();
+    type_str(&mut t, "vim");
+    assert_eq!(build_scene(&t, &mut fs, &cfg, &view()).glyph_count(), 3);
+    t.take_damage();
+    for remaining in (0..3).rev() {
+        t.backspace();
+        t.print(' ');
+        t.backspace();
+        assert!(t.damage().lines[0]);
+        assert_eq!(
+            build_scene(&t, &mut fs, &cfg, &view()).glyph_count(),
+            remaining
+        );
+        t.take_damage();
+    }
+}
+
+#[test]
 fn xterm_256_palette() {
     let sys = koga_core::color::DEFAULT_PALETTE;
     assert_eq!(xterm_palette(0, &sys), sys[0]);

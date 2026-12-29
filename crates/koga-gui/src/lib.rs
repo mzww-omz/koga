@@ -570,9 +570,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         if !script_bytes.is_empty() {
                             app.tabs[idx].write_input(&script_bytes);
                         }
-                        if app.tabs[idx].dirty && idx == app.active {
-                            app.window.request_redraw();
-                        }
+                        // AboutToWait coalesces all dirty tabs into one redraw.
                     }
                 }
                 Event::UserEvent(UserEvent::SearchBatch(id, generation, start, scanner)) => {
@@ -625,6 +623,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         app.resize(size);
                     }
                     WindowEvent::RedrawRequested => {
+                        app.tabs[app.active].dirty = false;
                         app.redraw();
                         if let Some(deadline) = app.smoke_deadline {
                             if Instant::now() >= deadline && !app.screenshot_taken {
@@ -640,7 +639,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                             tab.write_input(if f { b"\x1b[I" } else { b"\x1b[O" });
                         }
                         if !f {
-                            tab.ime.preedit.clear();
+                            tab.ime = ImeComposition::default();
                         }
                         app.focused = f;
                         app.tabs[app.active].dirty = true;
@@ -1128,8 +1127,18 @@ impl App {
             tab_bar,
             search: self.search_view(),
         };
+        let start = Instant::now();
         let scene = build_scene(&tab.term, &mut self.fs, &self.render_cfg, &view);
+        let model = start.elapsed();
         self.backend.render(&scene, &self.fs);
+        diag!(
+            "frame elapsed_us={} model_us={} submit_us={} glyphs={} cached={}",
+            self.start_time.elapsed().as_micros(),
+            model.as_micros(),
+            (start.elapsed() - model).as_micros(),
+            scene.glyph_count(),
+            self.fs.cached_glyph_count()
+        );
         self.update_ime_cursor_area();
     }
 
@@ -1140,7 +1149,9 @@ impl App {
         let m = self.fs.metrics();
         let tab = &self.tabs[self.active];
         let cursor = tab.term.cursor();
-        let x = self.render_cfg.padding[0] + cursor.point.col as f32 * m.cell_width;
+        let caret = tab.ime.caret_column(tab.term.width_policy()).unwrap_or(0);
+        let col = (cursor.point.col + caret).min(tab.term.cols() - 1);
+        let x = self.render_cfg.padding[0] + col as f32 * m.cell_width;
         let y = self.render_cfg.padding[1]
             + self.tab_bar_height()
             + cursor.point.line.0.max(0) as f32 * m.cell_height;
@@ -1313,6 +1324,9 @@ impl App {
 
     fn on_key(&mut self, event: &winit::event::KeyEvent) {
         let mods = self.mods();
+        if !self.tabs[self.active].ime.preedit.is_empty() {
+            return;
+        }
         // Tab cycling: Ctrl+Tab / Ctrl+Shift+Tab on all platforms.
         if mods.ctrl && !mods.alt && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Tab))
         {
@@ -1565,48 +1579,15 @@ impl App {
         if diag::trace_input() {
             eprintln!("ime {ime:?}");
         }
-        match ime {
-            Ime::Enabled => {
-                self.ime_enabled = true;
-                self.update_ime_cursor_area();
-            }
-            Ime::Disabled => {
-                self.ime_enabled = false;
-                let tab = &mut self.tabs[self.active];
-                tab.ime.preedit.clear();
-                tab.dirty = true;
-            }
-            Ime::Preedit(text, cursor) => {
-                // Preedit is NEVER sent to the PTY; it is rendered as an
-                // overlay at the cursor.
-                let tab = &mut self.tabs[self.active];
-                tab.ime.preedit = text;
-                tab.ime.cursor_byte = cursor.map(|(start, _)| start);
-                tab.dirty = true;
-                self.window.request_redraw();
-            }
-            Ime::Commit(text) => {
-                if self.tabs[self.active].search.is_some() {
-                    // The search bar has keyboard focus: committed text
-                    // extends the query, never the PTY.
-                    {
-                        let tab = &mut self.tabs[self.active];
-                        tab.ime.preedit.clear();
-                        if let Some(s) = &mut tab.search {
-                            s.query.push_str(&text);
-                        }
-                        tab.dirty = true;
-                    }
-                    self.run_search();
-                } else {
-                    let tab = &mut self.tabs[self.active];
-                    tab.ime.preedit.clear();
-                    if !text.is_empty() {
-                        let bytes = koga_input::encode_text(&text, false);
-                        tab.write_input(&bytes);
-                    }
-                    tab.dirty = true;
-                }
+        let tab = &mut self.tabs[self.active];
+        let commit = apply_ime_event(&mut self.ime_enabled, &mut tab.ime, ime);
+        tab.dirty = true;
+        if let Some(text) = commit {
+            if let Some(search) = &mut tab.search {
+                search.query.push_str(&text);
+                self.run_search();
+            } else {
+                tab.write_input(&koga_input::encode_text(&text, false));
             }
         }
     }
@@ -1849,6 +1830,55 @@ impl App {
 
     fn set_last_cursor_pos(&mut self, pos: PhysicalPosition<f64>) {
         self.cursor_pos.set(Some(pos));
+    }
+}
+
+fn apply_ime_event(enabled: &mut bool, state: &mut ImeComposition, event: Ime) -> Option<String> {
+    match event {
+        Ime::Enabled => *enabled = true,
+        Ime::Disabled => {
+            *enabled = false;
+            *state = ImeComposition::default();
+        }
+        Ime::Preedit(text, cursor) => {
+            state.preedit = text;
+            state.cursor_byte = cursor.map(|(start, _)| start);
+        }
+        Ime::Commit(text) => {
+            *state = ImeComposition::default();
+            return (!text.is_empty()).then_some(text);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::*;
+
+    #[test]
+    fn preedit_deletion_cancel_and_commit() {
+        let mut enabled = false;
+        let mut state = ImeComposition::default();
+        for event in [
+            Ime::Enabled,
+            Ime::Preedit("かな".into(), Some((6, 6))),
+            Ime::Preedit("か".into(), Some((3, 3))),
+            Ime::Preedit(String::new(), None),
+            Ime::Preedit("日本".into(), Some((6, 6))),
+            Ime::Preedit(String::new(), None),
+        ] {
+            assert_eq!(apply_ime_event(&mut enabled, &mut state, event), None);
+        }
+        assert!(enabled);
+        assert_eq!(
+            apply_ime_event(&mut enabled, &mut state, Ime::Commit("日本".into())).as_deref(),
+            Some("日本")
+        );
+        assert!(state.preedit.is_empty());
+        assert_eq!(state.cursor_byte, None);
+        apply_ime_event(&mut enabled, &mut state, Ime::Disabled);
+        assert!(!enabled);
     }
 }
 

@@ -32,6 +32,8 @@ use fontdb::{Database, Family, Query, Style, Weight};
 
 pub mod atlas;
 pub mod cbdt;
+#[cfg(target_os = "macos")]
+pub mod coretext;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod fontconfig;
 pub mod sbix;
@@ -177,7 +179,7 @@ fn format_font_source(source: &fontdb::Source) -> String {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 fn font_post_script_name(data: &[u8], index: u32) -> String {
     ttf_parser::Face::parse(data, index)
         .ok()
@@ -467,10 +469,25 @@ impl FontSystem {
         // Platform font-configuration authority first: on Linux/FreeBSD
         // ask fontconfig (the same resolution kitty/alacritty/wezterm
         // use) so generic aliases ("monospace") and user fontconfig
-        // configuration are honored. Falls back to fontdb below when
-        // fontconfig is unavailable or the family is unknown to it.
+        // configuration are honored. On macOS ask CoreText (the system
+        // font cascade every native app uses). Falls back to fontdb
+        // below when the platform authority is unavailable or the
+        // family is unknown to it.
         #[cfg(all(unix, not(target_os = "macos")))]
         if let Some(resolved) = fontconfig::resolve(family, bold, italic) {
+            if let Some(id) = self.load_face_file(
+                &resolved.file,
+                resolved.index,
+                &resolved.family,
+                family,
+                bold,
+                italic,
+            ) {
+                return Some(id);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(resolved) = coretext::resolve(family, bold, italic) {
             if let Some(id) = self.load_face_file(
                 &resolved.file,
                 resolved.index,
@@ -551,9 +568,9 @@ impl FontSystem {
     }
 
     /// Load a face directly from a font file (used by the fontconfig
-    /// resolution path). `index` selects the face within .ttc
-    /// collections. Returns None when the file cannot be parsed.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    /// and CoreText resolution paths). `index` selects the face within
+    /// .ttc collections. Returns None when the file cannot be parsed.
+    #[cfg(unix)]
     #[allow(clippy::too_many_arguments)]
     fn load_face_file(
         &mut self,
@@ -628,13 +645,31 @@ impl FontSystem {
             });
         }
         if result.is_none() {
-            // Last resort, platform authority first: ask fontconfig
-            // for a font covering this char (the same per-char fallback
-            // kitty uses). fontdb's own iteration order picked arbitrary
-            // fonts — including bitmap-only ones whose glyphs rasterize
-            // to nothing (missing CJK glyphs vs kitty).
+            // Last resort, platform authority first: ask the system
+            // font authority for a font covering this char (fontconfig
+            // on Linux, CoreText cascade on macOS — the same per-char
+            // fallback kitty and native apps use). fontdb's own
+            // iteration order picked arbitrary fonts — including
+            // bitmap-only ones whose glyphs rasterize to nothing
+            // (missing CJK glyphs vs kitty) and non-monospace fonts
+            // with wrong cell metrics (missing Braille vs Ghostty).
             #[cfg(all(unix, not(target_os = "macos")))]
             if let Some(resolved) = fontconfig::resolve_char(c, bold, italic) {
+                if let Some(id) = self.load_face_file(
+                    &resolved.file,
+                    resolved.index,
+                    &resolved.family,
+                    &resolved.family,
+                    bold,
+                    italic,
+                ) {
+                    if self.face(id).glyph_index(c).is_some() {
+                        result = Some(id);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(resolved) = coretext::resolve_char(c, bold, italic) {
                 if let Some(id) = self.load_face_file(
                     &resolved.file,
                     resolved.index,
@@ -796,7 +831,7 @@ impl FontSystem {
         }
         lines.push("  no loaded face covers this char".to_string());
 
-        // Step 4: platform font authority (fontconfig on Linux).
+        // Step 4: platform font authority (fontconfig on Linux, CoreText on macOS).
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             lines.push("step 4: fontconfig resolve_char".to_string());
@@ -828,6 +863,39 @@ impl FontSystem {
                     }
                 }
                 None => lines.push("  fontconfig: no match".to_string()),
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            lines.push("step 4: CoreText resolve_char (system cascade)".to_string());
+            match coretext::resolve_char(c, bold, italic) {
+                Some(resolved) => {
+                    lines.push(format!(
+                        "  CoreText: {} -> {}",
+                        resolved.family,
+                        resolved.file.display()
+                    ));
+                    if let Some(id) = self.load_face_file(
+                        &resolved.file,
+                        resolved.index,
+                        &resolved.family,
+                        &resolved.family,
+                        bold,
+                        italic,
+                    ) {
+                        let f = self.face(id);
+                        let filtered = f.glyph_index(c);
+                        lines.push(format!(
+                            "    loaded as face #{}, filtered: {:?}",
+                            id, filtered
+                        ));
+                        if filtered.is_some() {
+                            lines.push(format!("  -> SELECTED face #{}", id));
+                            return lines;
+                        }
+                    }
+                }
+                None => lines.push("  CoreText: no match".to_string()),
             }
         }
 

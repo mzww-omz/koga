@@ -76,11 +76,15 @@ opacity = 0.3
 
 ## terminfo (for ssh / tmux)
 
-koga sets `TERM=koga` inside the terminal. Install the terminfo entry so
+koga uses `TERM=koga` when macOS can find its entry. Otherwise it uses
+`xterm-256color` for new sessions. Install the terminfo entry so
 local and remote applications know koga's capabilities:
 
 ```sh
 tic -x -o ~/.terminfo terminfo/koga.ti        # local
+infocmp -x koga
+TERM=koga tput cub1 | od -An -tx1            # 08
+TERM=koga tput kbs | od -An -tx1             # 7f
 # for remote hosts without koga terminfo, either copy it:
 infocmp -x koga | ssh user@host 'tic -x -o ~/.terminfo -'
 # or start koga with a compatible TERM:

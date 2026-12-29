@@ -506,6 +506,43 @@ fn resize_clamps_cursor() {
 }
 
 #[test]
+fn shrinking_early_prompt_preserves_visible_rows() {
+    for alternate in [false, true] {
+        let mut t = term(80, 26);
+        if alternate {
+            t.set_mode_dec(1049, true);
+        }
+        t.set_scroll_region(1, 20);
+        type_str(&mut t, "test> ");
+        for _ in 0..3 {
+            t.resize(80, 24);
+            assert_eq!(row_text(&t, 0), "test>");
+            assert_eq!(t.cursor().point.col, 6);
+            assert_eq!(t.grid().history_size(), 0);
+            t.resize(80, 26);
+        }
+    }
+}
+
+#[test]
+fn shrinking_keeps_nonblank_and_colored_bottom_rows() {
+    let mut t = term(80, 26);
+    t.goto(25, 0);
+    type_str(&mut t, "bottom");
+    t.goto(0, 0);
+    t.resize(80, 24);
+    assert_eq!(row_text(&t, 23), "bottom");
+    t.resize(80, 26);
+    t.goto(25, 0);
+    t.sgr(&[41]);
+    t.erase_line(2);
+    let bg = t.grid().screen_line(Line(25)).cell(0).bg;
+    t.goto(0, 0);
+    t.resize(80, 24);
+    assert_eq!(t.grid().screen_line(Line(23)).cell(0).bg, bg);
+}
+
+#[test]
 fn resize_preserves_content() {
     let mut t = term(10, 5);
     type_str(&mut t, "hello");

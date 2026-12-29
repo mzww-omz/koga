@@ -290,7 +290,7 @@ impl Terminal {
         let reflow = self.reflow_on_resize;
 
         // Cursor position in absolute (history-inclusive) coordinates.
-        let abs_line = self.grid.line_to_absolute(self.cursor.point.line);
+        let abs_line = self.grid().line_to_absolute(self.cursor.point.line);
         let cursor = Some((abs_line, self.cursor.point.col));
 
         let outcome = match self.active {

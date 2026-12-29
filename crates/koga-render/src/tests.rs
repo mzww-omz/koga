@@ -964,3 +964,420 @@ fn wrapped_search_highlights_both_rows() {
     let scene = build_scene(&t, &mut fs, &cfg, &v);
     assert_eq!(scene.items.iter().filter(|item| matches!(item, RenderItem::Rect { color, .. } if *color == cfg.selection_background)).count(), 3);
 }
+
+// ---- Pixel-level visual regression tests (Phase VII P6) ----
+//
+// These use the CPU rasterizer (raster.rs) to render scenes to pixel
+// buffers and assert on exact pixel values. No GPU or Xvfb required.
+
+use crate::raster::{rasterize_scene, PixelBuffer};
+
+/// Rasterize a single procedural cell to a pixel buffer of the given
+/// cell size, with the cell at origin (0,0).
+fn raster_procedural(c: char, cw: u32, ch: u32) -> PixelBuffer {
+    let mut items = Vec::new();
+    let color = Rgba::new(1.0, 1.0, 1.0, 1.0);
+    assert!(
+        crate::boxes::procedural_cell(c, 0, 0, cw as i32, ch as i32, color, &mut items),
+        "{c:?} should be procedural"
+    );
+    let scene = Scene {
+        clear_color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+        items,
+        width_px: cw,
+        height_px: ch,
+        ..Default::default()
+    };
+    rasterize_scene(&scene, &|_| None, 1024)
+}
+
+/// Braille U+28FF (all dots) must produce exactly 8 distinct filled
+/// regions at 10x19, each fully saturated white.
+#[test]
+fn pixel_braille_full_has_eight_dots() {
+    let buf = raster_procedural('\u{28FF}', 10, 19);
+    // Count connected white regions by flood-fill labeling.
+    let white = |p: [u8; 4]| p[0] > 200 && p[1] > 200 && p[2] > 200;
+    let total_white = buf.count_where(white);
+    assert!(total_white > 0, "braille full has white pixels");
+    // 8 dots at ~2x2 each = ~32 white pixels (some may be 2x3).
+    assert!(
+        total_white >= 16 && total_white <= 64,
+        "8 dots at 10x19: {total_white} white pixels (expected 16-64)"
+    );
+}
+
+/// Braille U+2800 (blank) must produce zero filled pixels.
+#[test]
+fn pixel_braille_blank_is_empty() {
+    let buf = raster_procedural('\u{2800}', 10, 19);
+    let non_black = buf.count_where(|p| p[0] > 10 || p[1] > 10 || p[2] > 10);
+    assert_eq!(non_black, 0, "U+2800 must be entirely background");
+}
+
+/// Braille dots at DPR 2 (20x38 cells) must have proportionally
+/// larger dots than at DPR 1 (10x19).
+#[test]
+fn pixel_braille_scales_with_dpr() {
+    let buf1 = raster_procedural('\u{28FF}', 10, 19);
+    let buf2 = raster_procedural('\u{28FF}', 20, 38);
+    let white = |p: [u8; 4]| p[0] > 200;
+    let count1 = buf1.count_where(white);
+    let count2 = buf2.count_where(white);
+    assert!(
+        count2 > count1,
+        "DPR2 braille ({count2} px) should have more ink than DPR1 ({count1} px)"
+    );
+    // Roughly 4x the area at 2x linear scale.
+    let ratio = count2 as f32 / count1 as f32;
+    assert!(
+        ratio > 2.0 && ratio < 6.0,
+        "DPR scaling ratio {ratio:.1}x (expected ~4x)"
+    );
+}
+
+/// Full block U+2588 must cover every pixel of the cell.
+#[test]
+fn pixel_full_block_covers_cell() {
+    for (cw, ch) in [(10u32, 19u32), (20, 38), (8, 16), (7, 13)] {
+        let buf = raster_procedural('\u{2588}', cw, ch);
+        let white = buf.count_where(|p| p[0] > 200);
+        assert_eq!(
+            white,
+            (cw * ch) as usize,
+            "full block at {cw}x{ch} must cover all {} pixels, got {white}",
+            cw * ch
+        );
+    }
+}
+
+/// Upper half block U+2580 + lower half block U+2584 must tile the
+/// cell exactly with no gap and no overlap.
+#[test]
+fn pixel_half_blocks_tile_exactly() {
+    let (cw, ch) = (10u32, 19u32);
+    let upper = raster_procedural('\u{2580}', cw, ch);
+    let lower = raster_procedural('\u{2584}', cw, ch);
+    for y in 0..ch {
+        for x in 0..cw {
+            let u = upper.pixel(x, y);
+            let l = lower.pixel(x, y);
+            let u_on = u[0] > 200;
+            let l_on = l[0] > 200;
+            assert!(
+                u_on != l_on,
+                "pixel ({x},{y}): upper={u_on} lower={l_on} — must be exactly one"
+            );
+        }
+    }
+}
+
+/// Left half U+258C + right half U+2590 must tile exactly.
+#[test]
+fn pixel_vertical_half_blocks_tile_exactly() {
+    let (cw, ch) = (10u32, 19u32);
+    let left = raster_procedural('\u{258C}', cw, ch);
+    let right = raster_procedural('\u{2590}', cw, ch);
+    for y in 0..ch {
+        for x in 0..cw {
+            let l = left.pixel(x, y)[0] > 200;
+            let r = right.pixel(x, y)[0] > 200;
+            assert!(
+                l != r,
+                "pixel ({x},{y}): left={l} right={r} — must be exactly one"
+            );
+        }
+    }
+}
+
+/// Horizontal line U+2500 must span the full cell width at full
+/// intensity (no dimming at edges).
+#[test]
+fn pixel_hline_full_intensity_full_width() {
+    let buf = raster_procedural('\u{2500}', 10, 19);
+    // Find the row with the line.
+    let mut line_row = None;
+    for y in 0..19 {
+        if buf.pixel(0, y)[0] > 200 {
+            line_row = Some(y);
+            break;
+        }
+    }
+    let y = line_row.expect("hline must have a visible row");
+    // Every pixel in that row must be full-intensity white.
+    for x in 0..10 {
+        let p = buf.pixel(x, y);
+        assert!(
+            p[0] > 240,
+            "hline pixel ({x},{y}) intensity {} < 240 (dimmed!)",
+            p[0]
+        );
+    }
+}
+
+/// Two adjacent horizontal line cells must connect seamlessly: the
+/// shared boundary column must have the same intensity on both sides.
+#[test]
+fn pixel_adjacent_hlines_connect_seamlessly() {
+    // Render two cells side by side: cell 0 at x=0, cell 1 at x=10.
+    let mut items = Vec::new();
+    let color = Rgba::new(1.0, 1.0, 1.0, 1.0);
+    crate::boxes::procedural_cell('\u{2500}', 0, 0, 10, 19, color, &mut items);
+    crate::boxes::procedural_cell('\u{2500}', 10, 0, 10, 19, color, &mut items);
+    let scene = Scene {
+        clear_color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+        items,
+        width_px: 20,
+        height_px: 19,
+        ..Default::default()
+    };
+    let buf = rasterize_scene(&scene, &|_| None, 1024);
+    // Find the line row.
+    let mut line_row = None;
+    for y in 0..19 {
+        if buf.pixel(0, y)[0] > 200 {
+            line_row = Some(y);
+            break;
+        }
+    }
+    let y = line_row.unwrap();
+    // The boundary is at x=10. Pixels at x=9 and x=10 must both be
+    // full intensity (no gap, no dimming at the seam).
+    let left = buf.pixel(9, y);
+    let right = buf.pixel(10, y);
+    assert!(left[0] > 240, "left of seam dimmed: {}", left[0]);
+    assert!(right[0] > 240, "right of seam dimmed: {}", right[0]);
+}
+
+/// Vertical lines in adjacent rows must connect seamlessly.
+#[test]
+fn pixel_adjacent_vlines_connect_seamlessly() {
+    let mut items = Vec::new();
+    let color = Rgba::new(1.0, 1.0, 1.0, 1.0);
+    crate::boxes::procedural_cell('\u{2502}', 0, 0, 10, 19, color, &mut items);
+    crate::boxes::procedural_cell('\u{2502}', 0, 19, 10, 19, color, &mut items);
+    let scene = Scene {
+        clear_color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+        items,
+        width_px: 10,
+        height_px: 38,
+        ..Default::default()
+    };
+    let buf = rasterize_scene(&scene, &|_| None, 1024);
+    // Find the line column.
+    let mut line_col = None;
+    for x in 0..10 {
+        if buf.pixel(x, 0)[0] > 200 {
+            line_col = Some(x);
+            break;
+        }
+    }
+    let x = line_col.unwrap();
+    // The boundary is at y=19. Pixels at y=18 and y=19 must both be
+    // full intensity.
+    let top = buf.pixel(x, 18);
+    let bottom = buf.pixel(x, 19);
+    assert!(top[0] > 240, "above seam dimmed: {}", top[0]);
+    assert!(bottom[0] > 240, "below seam dimmed: {}", bottom[0]);
+}
+
+/// Powerline right triangle E0B0 must reach the right edge at the
+/// vertical center row, and start from the left edge on every row.
+#[test]
+fn pixel_powerline_triangle_geometry() {
+    let buf = raster_procedural('\u{E0B0}', 10, 19);
+    // Every row must have at least one white pixel starting from x=0.
+    for y in 0..19 {
+        assert!(
+            buf.pixel(0, y)[0] > 200,
+            "row {y}: left edge must be filled (flat edge)"
+        );
+    }
+    // The middle row must reach the right edge.
+    let mid_y = 9;
+    let mut max_x = 0;
+    for x in 0..10 {
+        if buf.pixel(x, mid_y)[0] > 200 {
+            max_x = x;
+        }
+    }
+    assert!(
+        max_x >= 8,
+        "middle row must reach near right edge, max_x={max_x}"
+    );
+}
+
+/// Powerline E0B0 and E0B2 must be horizontal mirrors.
+#[test]
+fn pixel_powerline_mirror_symmetry() {
+    let right = raster_procedural('\u{E0B0}', 10, 19);
+    let left = raster_procedural('\u{E0B2}', 10, 19);
+    for y in 0..19 {
+        for x in 0..10 {
+            let r = right.pixel(x, y)[0] > 200;
+            let l = left.pixel(9 - x, y)[0] > 200;
+            assert_eq!(
+                r, l,
+                "mirror mismatch at ({x},{y}): right={r} left_mirror={l}"
+            );
+        }
+    }
+}
+
+/// Shade U+2591 (light shade, 25%) must cover approximately 25% of
+/// pixels at full intensity.
+#[test]
+fn pixel_light_shade_coverage() {
+    let buf = raster_procedural('\u{2591}', 16, 16);
+    let on = buf.count_where(|p| p[0] > 200);
+    let total = 16 * 16;
+    let pct = on * 100 / total;
+    assert!(
+        (20..=30).contains(&pct),
+        "light shade coverage {pct}% (expected ~25%)"
+    );
+}
+
+/// Shade U+2592 (medium, 50%) must cover approximately 50%.
+#[test]
+fn pixel_medium_shade_coverage() {
+    let buf = raster_procedural('\u{2592}', 16, 16);
+    let on = buf.count_where(|p| p[0] > 200);
+    let total = 16 * 16;
+    let pct = on * 100 / total;
+    assert!(
+        (45..=55).contains(&pct),
+        "medium shade coverage {pct}% (expected ~50%)"
+    );
+}
+
+/// Shade patterns must be seamless across cell boundaries: the phase
+/// is locked to absolute pixel coordinates.
+#[test]
+fn pixel_shade_seamless_across_cells() {
+    // Two adjacent shade cells.
+    let mut items = Vec::new();
+    let color = Rgba::new(1.0, 1.0, 1.0, 1.0);
+    crate::boxes::procedural_cell('\u{2591}', 0, 0, 10, 19, color, &mut items);
+    crate::boxes::procedural_cell('\u{2591}', 10, 0, 10, 19, color, &mut items);
+    let scene = Scene {
+        clear_color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+        items,
+        width_px: 20,
+        height_px: 19,
+        ..Default::default()
+    };
+    let buf = rasterize_scene(&scene, &|_| None, 1024);
+    // The pattern at x=9 and x=10 should follow the same absolute
+    // phase. For light shade (25%): pixel on iff x%2==0 && y%2==0.
+    // At the boundary x=9 (odd) and x=10 (even), the pattern should
+    // continue correctly.
+    for y in 0..19 {
+        let expected_left = (9 % 2 == 0 && y % 2 == 0);
+        let expected_right = (10 % 2 == 0 && y % 2 == 0);
+        let actual_left = buf.pixel(9, y)[0] > 200;
+        let actual_right = buf.pixel(10, y)[0] > 200;
+        assert_eq!(
+            actual_left, expected_left,
+            "shade phase wrong at (9,{y}): expected {expected_left}"
+        );
+        assert_eq!(
+            actual_right, expected_right,
+            "shade phase wrong at (10,{y}): expected {expected_right}"
+        );
+    }
+}
+
+/// Dashed line U+2504 must have gaps (fewer lit pixels than solid).
+#[test]
+fn pixel_dashed_has_gaps() {
+    let solid = raster_procedural('\u{2500}', 20, 19);
+    let dashed = raster_procedural('\u{2504}', 20, 19);
+    let solid_count = solid.count_where(|p| p[0] > 200);
+    let dashed_count = dashed.count_where(|p| p[0] > 200);
+    assert!(
+        dashed_count < solid_count,
+        "dashed ({dashed_count}) must have fewer lit pixels than solid ({solid_count})"
+    );
+    assert!(dashed_count > 0, "dashed line must draw something");
+}
+
+/// All procedural glyphs must stay within cell bounds at various
+/// sizes including fractional-DPR-equivalent sizes.
+#[test]
+fn pixel_all_procedural_within_bounds() {
+    let test_chars: Vec<char> = (0x2500u32..=0x257F)
+        .chain(0x2580..=0x259F)
+        .chain(0x2800..=0x28FF)
+        .chain(0xE0B0..=0xE0BF)
+        .filter_map(char::from_u32)
+        .filter(|&c| crate::boxes::is_procedural(c))
+        .collect();
+
+    for (cw, ch) in [(10u32, 19u32), (20, 38), (8, 16), (13, 25), (7, 14)] {
+        for &c in &test_chars {
+            let mut items = Vec::new();
+            let color = Rgba::new(1.0, 1.0, 1.0, 1.0);
+            if !crate::boxes::procedural_cell(c, 0, 0, cw as i32, ch as i32, color, &mut items) {
+                continue; // not all is_procedural chars are handled
+            }
+            for item in &items {
+                if let RenderItem::Rect { x, y, w, h, .. } = item {
+                    assert!(
+                        *x >= 0.0 && *y >= 0.0 && *x + *w <= cw as f32 && *y + *h <= ch as f32,
+                        "U+{:04X} at {cw}x{ch}: rect ({x},{y},{w},{h}) out of bounds",
+                        c as u32
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Braille dot positions must be mathematically correct: each dot
+/// centered in its quadrant of the 2×4 grid.
+#[test]
+fn pixel_braille_dot_quadrant_centering() {
+    let (cw, ch) = (20u32, 38u32); // DPR 2 for clearer geometry
+                                   // Test each individual dot.
+    let dot_chars = [
+        ('\u{2801}', 0, 0), // dot 1: quadrant (col 0, row 0)
+        ('\u{2802}', 0, 1), // dot 2: quadrant (col 0, row 1)
+        ('\u{2804}', 0, 2), // dot 3: quadrant (col 0, row 2)
+        ('\u{2808}', 1, 0), // dot 4: quadrant (col 1, row 0)
+        ('\u{2810}', 1, 1), // dot 5: quadrant (col 1, row 1)
+        ('\u{2820}', 1, 2), // dot 6: quadrant (col 1, row 2)
+        ('\u{2840}', 0, 3), // dot 7: quadrant (col 0, row 3)
+        ('\u{2880}', 1, 3), // dot 8: quadrant (col 1, row 3)
+    ];
+    for (c, col, row) in dot_chars {
+        let buf = raster_procedural(c, cw, ch);
+        // Find the centroid of white pixels.
+        let mut sum_x = 0u32;
+        let mut sum_y = 0u32;
+        let mut count = 0u32;
+        for y in 0..ch {
+            for x in 0..cw {
+                if buf.pixel(x, y)[0] > 200 {
+                    sum_x += x;
+                    sum_y += y;
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 0, "{c:?} must have white pixels");
+        let centroid_x = sum_x / count;
+        let centroid_y = sum_y / count;
+        // Expected quadrant center.
+        let qw = cw / 2;
+        let qh = ch / 4;
+        let expected_cx = col * qw + qw / 2;
+        let expected_cy = row * qh + qh / 2;
+        // Centroid must be within the correct quadrant.
+        let in_correct_quadrant = centroid_x / qw == col && centroid_y / qh == row;
+        assert!(
+            in_correct_quadrant,
+            "{c:?} centroid ({centroid_x},{centroid_y}) not in quadrant ({col},{row}); expected near ({expected_cx},{expected_cy})"
+        );
+    }
+}

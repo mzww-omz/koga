@@ -320,7 +320,7 @@ fn rounded_corner(
 
 /// Diagonal line from corner to corner. `up_right` = True for ╱
 /// (bottom-left to top-right), False for ╲ (top-left to bottom-right).
-/// Drawn as a Bresenham line of thickness `t`.
+/// Drawn as a Bresenham line of thickness `t`, clamped to cell bounds.
 fn diagonal(ctx: &Ctx, t: i32, up_right: bool, color: Rgba, out: &mut Vec<RenderItem>) {
     let x0 = ctx.x;
     let y0 = if up_right { ctx.y + ctx.h - 1 } else { ctx.y };
@@ -335,10 +335,13 @@ fn diagonal(ctx: &Ctx, t: i32, up_right: bool, color: Rgba, out: &mut Vec<Render
     let (mut x, mut y) = (x0, y0);
 
     loop {
-        // Draw a t×t block centered on the line point.
-        let bx = x - t / 2;
-        let by = y - t / 2;
-        rect(out, bx, by, t, t, color);
+        // Draw a t×t block centered on the line point, clamped to the
+        // cell bounds so edge pixels don't spill into adjacent cells.
+        let bx = (x - t / 2).max(ctx.x);
+        let by = (y - t / 2).max(ctx.y);
+        let bw = (x + t / 2 + 1).min(ctx.x + ctx.w) - bx;
+        let bh = (y + t / 2 + 1).min(ctx.y + ctx.h) - by;
+        rect(out, bx, by, bw.max(0), bh.max(0), color);
         if x == x1 && y == y1 {
             break;
         }

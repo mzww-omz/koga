@@ -196,6 +196,14 @@ mod tests {
     }
 
     #[test]
+    fn da2_response() {
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1b[>c");
+        assert_eq!(t.take_response(), b"\x1b[>1;0;0c");
+    }
+
+    #[test]
     fn dsr_cursor_position() {
         let mut p = Processor::new();
         let mut t = Terminal::new(80, 24, 100);

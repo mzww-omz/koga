@@ -76,23 +76,23 @@
 | ALT-1049 | `CSI ? 1049 h/l` | CSI | implemented | xterm | 2 | — |
 | BRACKETED-PASTE | `CSI ? 2004 h/l` | CSI | implemented | xterm | 1 | Mode tracked; paste framing is app-layer |
 | FOCUS-REPORTING | `CSI ? 1004 h/l` | CSI | implemented | xterm | 1 | Mode tracked; events are app-layer |
-| MOUSE-X10 | `CSI ? 9 h/l` | CSI | partial | xterm | 1 | Mode tracked; event encoding is app-layer |
-| MOUSE-NORMAL | `CSI ? 1000 h/l` | CSI | partial | xterm | 1 | Mode tracked; event encoding is app-layer |
-| MOUSE-BUTTON | `CSI ? 1002 h/l` | CSI | partial | xterm | 1 | Mode tracked; event encoding is app-layer |
-| MOUSE-ANY | `CSI ? 1003 h/l` | CSI | partial | xterm | 1 | Mode tracked; event encoding is app-layer |
-| MOUSE-SGR | `CSI ? 1006 h/l` | CSI | partial | xterm | 1 | Mode tracked; event encoding is app-layer |
-| MOUSE-URXVT | `CSI ? 1015 h/l` | CSI | partial | rxvt | 1 | Mode tracked; event encoding is app-layer |
-| MOUSE-SGR-PIXELS | `CSI ? 1016 h/l` | CSI | partial | xterm | 1 | Mode tracked; event encoding is app-layer |
+| MOUSE-X10 | `CSI ? 9 h/l` | CSI | implemented | xterm | 2 | Back/forward/other buttons are not reported |
+| MOUSE-NORMAL | `CSI ? 1000 h/l` | CSI | implemented | xterm | 1 | Back/forward/other buttons are not reported |
+| MOUSE-BUTTON | `CSI ? 1002 h/l` | CSI | implemented | xterm | 3 | Back/forward/other buttons are not reported |
+| MOUSE-ANY | `CSI ? 1003 h/l` | CSI | implemented | xterm | 1 | Back/forward/other buttons are not reported |
+| MOUSE-SGR | `CSI ? 1006 h/l` | CSI | implemented | xterm | 2 | Back/forward/other buttons are not reported |
+| MOUSE-URXVT | `CSI ? 1015 h/l` | CSI | implemented | rxvt | 2 | Back/forward/other buttons are not reported |
+| MOUSE-SGR-PIXELS | `CSI ? 1016 h/l` | CSI | partial | xterm | 1 | GUI supplies cell coordinates, not physical pixels; back/forward/other buttons unsupported |
 | SYNC-OUTPUT | `CSI ? 2026 h/l` | CSI | partial | xterm | 1 | Mode tracked; frame coalescing is renderer-layer |
 | DECRQM | `CSI ? n $ p` | CSI | implemented | VT510 | 2 | — |
 | DECRPM | `CSI ? n ; v $ y` | CSI | implemented | VT510 | 1 | — |
 | OSC-0/1/2 | `OSC 0/1/2 ; s ST` | OSC | implemented | xterm | 1 | — |
 | OSC-4 | `OSC 4 ; i ; spec ST` | OSC | implemented | xterm | 1 | — |
 | OSC-7 | `OSC 7 ; uri ST` | OSC | implemented | xterm | 1 | — |
-| OSC-8 | `OSC 8 ; params ; uri ST` | OSC | implemented | xterm | 2 | — |
+| OSC-8 | `OSC 8 ; params ; uri ST` | OSC | partial | xterm | 2 | URIs are stored per cell, but GUI opening is not wired and allow_hyperlinks is unused |
 | OSC-9 | `OSC 9 ; msg ST` | OSC | partial | xterm | 1 | Surfaced as AppEvent::Notify; display is app-layer |
 | OSC-10/11/12 | `OSC 10/11/12 ; spec ST` | OSC | implemented | xterm | 1 | — |
-| OSC-52 | `OSC 52 ; sel ; data ST` | OSC | implemented | xterm | 2 | — |
+| OSC-52 | `OSC 52 ; sel ; data ST` | OSC | partial | xterm | 2 | GUI policy is enforced, but requested selections are ignored and read replies hardcode clipboard selection c |
 | OSC-104/110/111/112 | `OSC 104 ; i ST` | OSC | implemented | xterm | 1 | — |
 | OSC-133 | `OSC 133 ; X ST` | OSC | implemented | FinalTerm spec | 1 | Markers stored per line; semantic use is renderer-layer |
 | OSC-633 | `OSC 633 ; X ST` | OSC | implemented | VS Code spec | 1 | — |
@@ -104,9 +104,9 @@
 | KITTY-GRAPHICS | `APC G ... ST` | APC | partial | Kitty spec | 3 | Direct transmission (PNG/RGB/RGBA), chunked, placement, delete all/visible/cursor, error responses; file/shared-memory mediums refused; unicode placeholders, animation, frames unsupported |
 | DA2 | `CSI > c` | CSI | implemented | xterm | 1 | — |
 | DA3 | `CSI = c` | CSI | not-implemented | xterm | 0 | Deliberately not answered rather than answered wrongly |
-| MODIFY-OTHERKEYS | `CSI > 4 ; m` | CSI | partial | xterm | 1 | Mode accepted; key encoding is app-layer |
-| KITTY-KEYBOARD | `CSI ? u / CSI > n u` | CSI | partial | Kitty spec | 1 | Query answers flags=0 (no features yet); push/pop accepted |
-| CSI-U | `CSI number ; mods u` | CSI | not-implemented | xterm | 0 | Input encoding is app-layer; not yet implemented |
+| MODIFY-OTHERKEYS | `CSI > 4 ; m` | CSI | partial | xterm | 2 | Mode persists across reads; level is capped at 2 and higher levels are unsupported |
+| KITTY-KEYBOARD | `CSI ? u / CSI > n u` | CSI | partial | Kitty spec | 2 | Encoder supports subsets, but negotiation is not persisted; query and GUI use flags=0 |
+| CSI-U | `CSI number ; mods u` | CSI | partial | xterm | 1 | Encoder exists, but no mode negotiation; GUI currently passes csi_u=false |
 | APC | `ESC _ ... ST` | APC | implemented | ECMA-48 | 1 | Consumed and ignored unless a handler exists |
 | PM | `ESC ^ ... ST` | PM | implemented | ECMA-48 | 1 | Consumed and ignored |
 | SOS | `ESC X ... ST` | SOS | implemented | ECMA-48 | 1 | Consumed and ignored |

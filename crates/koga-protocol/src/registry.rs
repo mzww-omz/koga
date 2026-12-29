@@ -802,9 +802,9 @@ pub static REGISTRY: &[Entry] = &[
         Csi,
         "xterm",
         "X10 mouse reporting",
-        Partial,
-        &["mode::tests::mouse_modes_are_exclusive"],
-        "Mode tracked; event encoding is app-layer"
+        Implemented,
+        &["mode::tests::mouse_modes_are_exclusive", "input::tests::x10_press_only"],
+        "Back/forward/other buttons are not reported"
     ),
     entry!(
         "MOUSE-NORMAL",
@@ -812,9 +812,9 @@ pub static REGISTRY: &[Entry] = &[
         Csi,
         "xterm",
         "X11 normal mouse tracking",
-        Partial,
-        &["mode::tests::mouse_modes_are_exclusive"],
-        "Mode tracked; event encoding is app-layer"
+        Implemented,
+        &["input::tests::legacy_release_uses_button_three"],
+        "Back/forward/other buttons are not reported"
     ),
     entry!(
         "MOUSE-BUTTON",
@@ -822,9 +822,13 @@ pub static REGISTRY: &[Entry] = &[
         Csi,
         "xterm",
         "Button-event mouse tracking",
-        Partial,
-        &["mode::tests::mouse_modes_are_exclusive"],
-        "Mode tracked; event encoding is app-layer"
+        Implemented,
+        &[
+            "input::tests::motion_reported_only_in_button_event_modes",
+            "mouse_tests::physical_button_mask_tracks_press_drag_and_release",
+            "scripts/diff/mouse_diff.sh"
+        ],
+        "Back/forward/other buttons are not reported"
     ),
     entry!(
         "MOUSE-ANY",
@@ -832,9 +836,9 @@ pub static REGISTRY: &[Entry] = &[
         Csi,
         "xterm",
         "Any-event mouse tracking",
-        Partial,
-        &["mode::tests::mouse_modes_are_exclusive"],
-        "Mode tracked; event encoding is app-layer"
+        Implemented,
+        &["input::tests::motion_reported_only_in_button_event_modes"],
+        "Back/forward/other buttons are not reported"
     ),
     entry!(
         "MOUSE-SGR",
@@ -842,9 +846,9 @@ pub static REGISTRY: &[Entry] = &[
         Csi,
         "xterm",
         "SGR mouse encoding",
-        Partial,
-        &["mode::tests::mouse_modes_are_exclusive"],
-        "Mode tracked; event encoding is app-layer"
+        Implemented,
+        &["input::tests::sgr_mouse_encoding", "scripts/diff/mouse_diff.sh"],
+        "Back/forward/other buttons are not reported"
     ),
     entry!(
         "MOUSE-URXVT",
@@ -852,9 +856,12 @@ pub static REGISTRY: &[Entry] = &[
         Csi,
         "rxvt",
         "URXVT mouse encoding",
-        Partial,
-        &["mode::tests::dec_modes_roundtrip"],
-        "Mode tracked; event encoding is app-layer"
+        Implemented,
+        &[
+            "input::tests::urxvt_mouse_encoding",
+            "input::tests::legacy_release_uses_button_three"
+        ],
+        "Back/forward/other buttons are not reported"
     ),
     entry!(
         "MOUSE-SGR-PIXELS",
@@ -864,7 +871,7 @@ pub static REGISTRY: &[Entry] = &[
         "SGR-Pixels mouse encoding",
         Partial,
         &["mode::tests::dec_modes_roundtrip"],
-        "Mode tracked; event encoding is app-layer"
+        "GUI supplies cell coordinates, not physical pixels; back/forward/other buttons unsupported"
     ),
     entry!(
         "SYNC-OUTPUT",
@@ -930,12 +937,13 @@ pub static REGISTRY: &[Entry] = &[
         "OSC 8 ; params ; uri ST",
         Osc,
         "xterm",
-        "Hyperlinks",
-        Implemented,
+        "Hyperlink storage",
+        Partial,
         &[
             "lib::tests::osc8_hyperlink",
             "terminal::tests::hyperlink_storage"
-        ]
+        ],
+        "URIs are stored per cell, but GUI opening is not wired and allow_hyperlinks is unused"
     ),
     entry!(
         "OSC-9",
@@ -962,11 +970,12 @@ pub static REGISTRY: &[Entry] = &[
         Osc,
         "xterm",
         "Clipboard write; read requires app permission (default deny)",
-        Implemented,
+        Partial,
         &[
             "lib::tests::osc52_clipboard_write_event",
             "lib::tests::osc52_clipboard_read_is_a_request_not_a_response"
-        ]
+        ],
+        "GUI policy is enforced, but requested selections are ignored and read replies hardcode clipboard selection c"
     ),
     entry!(
         "OSC-104/110/111/112",
@@ -1064,7 +1073,7 @@ pub static REGISTRY: &[Entry] = &[
         "xterm",
         "Secondary device attributes",
         Implemented,
-        &["lib::tests::da1_response"]
+        &["lib::tests::da2_response"]
     ),
     entry!(
         "DA3",
@@ -1083,8 +1092,11 @@ pub static REGISTRY: &[Entry] = &[
         "xterm",
         "modifyOtherKeys mode",
         Partial,
-        &["mode::tests::dec_modes_roundtrip"],
-        "Mode accepted; key encoding is app-layer"
+        &[
+            "mode::tests::dec_modes_roundtrip",
+            "input::tests::modify_other_keys_encoding"
+        ],
+        "Mode persists across reads; level is capped at 2 and higher levels are unsupported"
     ),
     entry!(
         "KITTY-KEYBOARD",
@@ -1093,8 +1105,11 @@ pub static REGISTRY: &[Entry] = &[
         "Kitty spec",
         "Kitty keyboard protocol",
         Partial,
-        &["lib::tests::kitty_keyboard_query_advertises_no_features"],
-        "Query answers flags=0 (no features yet); push/pop accepted"
+        &[
+            "lib::tests::kitty_keyboard_query_advertises_no_features",
+            "input::tests::kitty_keyboard_disambiguate"
+        ],
+        "Encoder supports subsets, but negotiation is not persisted; query and GUI use flags=0"
     ),
     entry!(
         "CSI-U",
@@ -1102,9 +1117,9 @@ pub static REGISTRY: &[Entry] = &[
         Csi,
         "xterm",
         "CSI u key encoding",
-        NotImplemented,
-        &[],
-        "Input encoding is app-layer; not yet implemented"
+        Partial,
+        &["input::tests::csi_u_encoding"],
+        "Encoder exists, but no mode negotiation; GUI currently passes csi_u=false"
     ),
     // -- String families ------------------------------------------------------------
     entry!(

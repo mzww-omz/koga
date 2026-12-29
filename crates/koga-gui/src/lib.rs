@@ -333,6 +333,8 @@ struct App {
     /// Set when the last tab is closed; the event loop exits.
     quit: bool,
     modifiers: ModifiersState,
+    /// Physical mouse button bitmask: 1=left, 2=middle, 4=right.
+    held_mouse_buttons: u8,
     ime_enabled: bool,
     focused: bool,
     start_time: Instant,
@@ -592,6 +594,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         spawn_cwd: options.cwd.clone(),
         quit: false,
         modifiers: ModifiersState::empty(),
+        held_mouse_buttons: 0,
         ime_enabled: false,
         focused: true,
         start_time: Instant::now(),
@@ -725,6 +728,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         }
                         if !f {
                             tab.ime = ImeComposition::default();
+                            app.held_mouse_buttons = 0;
                         }
                         app.focused = f;
                         app.tabs[app.active].dirty = true;
@@ -1824,27 +1828,33 @@ impl App {
     }
 
     fn on_mouse_input(&mut self, state: winit::event::ElementState, button: MouseButton) {
+        update_held_mouse_buttons(&mut self.held_mouse_buttons, button, state);
         let mods = self.mods();
         // Mouse reporting to the child takes priority when enabled.
         if self.tabs[self.active].term.modes.mouse_mode != koga_core::mode::MouseMode::None {
             if let Some(pos) = self.last_cursor_pos() {
                 let cell = self.cell_at(pos);
-                let (mb, pressed) = match (button, state) {
+                let mb = match (button, state) {
                     (MouseButton::Left, winit::event::ElementState::Pressed) => {
-                        (koga_input::MouseButton::Left, true)
+                        koga_input::MouseButton::Left
                     }
                     (MouseButton::Middle, winit::event::ElementState::Pressed) => {
-                        (koga_input::MouseButton::Middle, true)
+                        koga_input::MouseButton::Middle
                     }
                     (MouseButton::Right, winit::event::ElementState::Pressed) => {
-                        (koga_input::MouseButton::Right, true)
+                        koga_input::MouseButton::Right
                     }
-                    (_, winit::event::ElementState::Released) => {
-                        (koga_input::MouseButton::Release, false)
+                    (MouseButton::Left, winit::event::ElementState::Released) => {
+                        koga_input::MouseButton::Release(0)
+                    }
+                    (MouseButton::Middle, winit::event::ElementState::Released) => {
+                        koga_input::MouseButton::Release(1)
+                    }
+                    (MouseButton::Right, winit::event::ElementState::Released) => {
+                        koga_input::MouseButton::Release(2)
                     }
                     _ => return,
                 };
-                let _ = pressed;
                 let tab = &mut self.tabs[self.active];
                 if let Some(bytes) = koga_input::encode_mouse(
                     mb,
@@ -1942,13 +1952,7 @@ impl App {
     }
 
     fn held_mouse_buttons(&self) -> u8 {
-        // Tracked via winit's global state is not available; approximate
-        // with the selecting flag (left button drag).
-        if self.tabs[self.active].selecting {
-            1
-        } else {
-            0
-        }
+        self.held_mouse_buttons
     }
 
     fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) {
@@ -2044,6 +2048,27 @@ impl App {
     }
 }
 
+fn update_held_mouse_buttons(
+    held: &mut u8,
+    button: MouseButton,
+    state: winit::event::ElementState,
+) {
+    let (mask, pressed) = match (button, state) {
+        (MouseButton::Left, winit::event::ElementState::Pressed) => (1, true),
+        (MouseButton::Left, winit::event::ElementState::Released) => (1, false),
+        (MouseButton::Middle, winit::event::ElementState::Pressed) => (2, true),
+        (MouseButton::Middle, winit::event::ElementState::Released) => (2, false),
+        (MouseButton::Right, winit::event::ElementState::Pressed) => (4, true),
+        (MouseButton::Right, winit::event::ElementState::Released) => (4, false),
+        _ => return,
+    };
+    if pressed {
+        *held |= mask;
+    } else {
+        *held &= !mask;
+    }
+}
+
 fn apply_ime_event(enabled: &mut bool, state: &mut ImeComposition, event: Ime) -> Option<String> {
     match event {
         Ime::Enabled => *enabled = true,
@@ -2061,6 +2086,31 @@ fn apply_ime_event(enabled: &mut bool, state: &mut ImeComposition, event: Ime) -
         }
     }
     None
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::*;
+
+    #[test]
+    fn physical_button_mask_tracks_press_drag_and_release() {
+        use winit::event::ElementState::{Pressed, Released};
+        let mut held = 0;
+        update_held_mouse_buttons(&mut held, MouseButton::Left, Pressed);
+        assert_eq!(held, 1);
+        update_held_mouse_buttons(&mut held, MouseButton::Middle, Pressed);
+        assert_eq!(held, 3);
+        update_held_mouse_buttons(&mut held, MouseButton::Left, Released);
+        assert_eq!(held, 2);
+        update_held_mouse_buttons(&mut held, MouseButton::Right, Pressed);
+        assert_eq!(held, 6);
+        update_held_mouse_buttons(&mut held, MouseButton::Middle, Released);
+        assert_eq!(held, 4);
+        update_held_mouse_buttons(&mut held, MouseButton::Right, Released);
+        assert_eq!(held, 0);
+        update_held_mouse_buttons(&mut held, MouseButton::Other(9), Pressed);
+        assert_eq!(held, 0);
+    }
 }
 
 #[cfg(test)]

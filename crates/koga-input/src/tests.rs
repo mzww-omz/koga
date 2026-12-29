@@ -406,7 +406,7 @@ fn x10_press_only() {
     assert_eq!(out, vec![0x1b, b'[', b'M', 32, 33, 33]);
     // Release is not reportable in X10.
     assert_eq!(
-        encode_mouse(MouseButton::Release, Modifiers::NONE, 0, 0, &m),
+        encode_mouse(MouseButton::Release(0), Modifiers::NONE, 0, 0, &m),
         None
     );
     // Motion is not reportable in X10.
@@ -422,9 +422,15 @@ fn sgr_mouse_encoding() {
     // Left press at col 5 row 3 (0-based) -> CSI <0;6;4M
     let out = encode_mouse(MouseButton::Left, Modifiers::NONE, 5, 3, &m).unwrap();
     assert_eq!(out, b"\x1b[<0;6;4M".to_vec());
-    // Release -> lowercase m.
-    let out = encode_mouse(MouseButton::Release, Modifiers::NONE, 5, 3, &m).unwrap();
-    assert_eq!(out, b"\x1b[<3;6;4m".to_vec());
+    // SGR release preserves button identity and uses lowercase m.
+    for (button, expected) in [
+        (MouseButton::Release(0), &b"\x1b[<0;6;4m"[..]),
+        (MouseButton::Release(1), &b"\x1b[<1;6;4m"[..]),
+        (MouseButton::Release(2), &b"\x1b[<2;6;4m"[..]),
+    ] {
+        let out = encode_mouse(button, Modifiers::NONE, 5, 3, &m).unwrap();
+        assert_eq!(out, expected);
+    }
     // Wheel up: button 64.
     let out = encode_mouse(MouseButton::WheelUp, Modifiers::NONE, 0, 0, &m).unwrap();
     assert_eq!(out, b"\x1b[<64;1;1M".to_vec());
@@ -442,6 +448,17 @@ fn urxvt_mouse_encoding() {
     let m = mouse_modes(MouseMode::Normal, MouseEncoding::Urxvt);
     let out = encode_mouse(MouseButton::Left, Modifiers::NONE, 5, 3, &m).unwrap();
     assert_eq!(out, b"\x1b[0;6;4M".to_vec());
+}
+
+#[test]
+fn legacy_release_uses_button_three() {
+    let m = mouse_modes(MouseMode::Normal, MouseEncoding::Default);
+    let out = encode_mouse(MouseButton::Release(2), Modifiers::NONE, 5, 3, &m).unwrap();
+    assert_eq!(out, vec![0x1b, b'[', b'M', 35, 38, 36]);
+
+    let m = mouse_modes(MouseMode::Normal, MouseEncoding::Urxvt);
+    let out = encode_mouse(MouseButton::Release(2), Modifiers::NONE, 5, 3, &m).unwrap();
+    assert_eq!(out, b"\x1b[3;6;4M".to_vec());
 }
 
 #[test]
@@ -468,6 +485,11 @@ fn motion_reported_only_in_button_event_modes() {
     let out = encode_mouse(MouseButton::Motion(1), Modifiers::NONE, 1, 1, &button_event).unwrap();
     // Motion bit (32) + left button (0) = 32.
     assert_eq!(out, b"\x1b[<32;2;2M".to_vec());
+    assert_eq!(
+        encode_mouse(MouseButton::Motion(0), Modifiers::NONE, 1, 1, &button_event),
+        None,
+        "button-event tracking requires a held button"
+    );
     let any = mouse_modes(MouseMode::AnyEvent, MouseEncoding::Sgr);
     assert!(encode_mouse(MouseButton::Motion(0), Modifiers::NONE, 1, 1, &any).is_some());
 }

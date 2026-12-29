@@ -1,0 +1,3 @@
+kitty (28 bytes): b'\x1b[<0;6;4M\x1b[<32;8;4M\x1b[<0;8;4m'
+koga  (28 bytes): b'\x1b[<0;6;4M\x1b[<32;8;4M\x1b[<0;8;4m'
+PASS: identical mouse byte streams

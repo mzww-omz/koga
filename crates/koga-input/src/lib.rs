@@ -468,7 +468,8 @@ pub enum MouseButton {
     Left,
     Middle,
     Right,
-    Release,
+    /// Released button number: 0=left, 1=middle, 2=right, 3=none/other.
+    Release(u8),
     WheelUp,
     WheelDown,
     /// Motion with `buttons` held (bitmask: 1=left, 2=middle, 4=right).
@@ -488,17 +489,15 @@ pub fn encode_mouse(
     if modes.mouse_mode == MouseMode::None {
         return None;
     }
-    let (cb, is_motion) = mouse_cb(button, mods, modes.mouse_mode)?;
+    let (cb, is_motion) = mouse_cb(button, mods, modes.mouse_mode, modes.mouse_encoding)?;
     let x = col + 1;
     let y = row + 1;
     match modes.mouse_encoding {
         MouseEncoding::Sgr | MouseEncoding::SgrPixels => {
-            let final_byte = if matches!(button, MouseButton::Release) && !is_motion {
+            let final_byte = if matches!(button, MouseButton::Release(_)) && !is_motion {
                 b'm'
-            } else if is_motion || !matches!(button, MouseButton::Release) {
-                b'M'
             } else {
-                b'm'
+                b'M'
             };
             Some(format!("\x1b[<{cb};{x};{y}{}", final_byte as char).into_bytes())
         }
@@ -535,17 +534,29 @@ fn encode_utf8_char(cp: u32) -> Vec<u8> {
 }
 
 /// Compute the Cb byte and whether this is a motion event.
-fn mouse_cb(button: MouseButton, mods: Modifiers, mode: MouseMode) -> Option<(u8, bool)> {
+fn mouse_cb(
+    button: MouseButton,
+    mods: Modifiers,
+    mode: MouseMode,
+    encoding: MouseEncoding,
+) -> Option<(u8, bool)> {
     let mut cb: u8 = match button {
         MouseButton::Left => 0,
         MouseButton::Middle => 1,
         MouseButton::Right => 2,
-        MouseButton::Release => 3,
+        MouseButton::Release(button) => match encoding {
+            // SGR reports the released button; legacy encodings use 3.
+            MouseEncoding::Sgr | MouseEncoding::SgrPixels => button,
+            _ => 3,
+        },
         MouseButton::WheelUp => 64,
         MouseButton::WheelDown => 65,
         MouseButton::Motion(buttons) => {
-            if mode == MouseMode::X10 || mode == MouseMode::Normal {
-                return None; // motion not reportable
+            if mode == MouseMode::X10
+                || mode == MouseMode::Normal
+                || (mode == MouseMode::ButtonEvent && buttons == 0)
+            {
+                return None; // motion not reportable in this mode/state
             }
             // `buttons` is a bitmask (1=left, 2=middle, 4=right); Cb low
             // bits encode the button NUMBER (0=left, 1=middle, 2=right,
@@ -574,7 +585,7 @@ fn mouse_cb(button: MouseButton, mods: Modifiers, mode: MouseMode) -> Option<(u8
     let is_motion = matches!(button, MouseButton::Motion(_));
     // X10 reports press only.
     if mode == MouseMode::X10
-        && (matches!(button, MouseButton::Release) || matches!(button, MouseButton::Motion(_)))
+        && (matches!(button, MouseButton::Release(_)) || matches!(button, MouseButton::Motion(_)))
     {
         return None;
     }

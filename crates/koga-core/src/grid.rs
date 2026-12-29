@@ -326,7 +326,8 @@ impl Grid {
         }
         self.cols = cols;
 
-        let delta = self.resize_lines(screen_lines);
+        let cursor_row = cursor.map(|(line, _)| line.saturating_sub(self.history.len()));
+        let delta = self.resize_lines(screen_lines, cursor_row);
         ResizeOutcome {
             cursor_line_delta: delta,
             reflowed_cursor: None,
@@ -337,7 +338,7 @@ impl Grid {
     /// scrollback and screen as needed. Returns the line delta that the
     /// cursor's *screen* line experiences (positive when history lines are
     /// pulled in above the cursor).
-    fn resize_lines(&mut self, screen_lines: usize) -> isize {
+    fn resize_lines(&mut self, screen_lines: usize, cursor_row: Option<usize>) -> isize {
         if screen_lines == self.screen_lines {
             return 0;
         }
@@ -362,7 +363,17 @@ impl Grid {
                 pulled += 1;
             }
         } else {
-            let remove = self.screen_lines - screen_lines;
+            // A provisional window height can shrink after the shell has
+            // printed its prompt. Discard blank rows below the cursor first.
+            if let Some(row) = cursor_row {
+                while visible.len() > screen_lines
+                    && visible.len() > row + 1
+                    && visible.last().is_some_and(row_is_blank)
+                {
+                    visible.pop();
+                }
+            }
+            let remove = visible.len() - screen_lines;
             let removed: Vec<Row> = visible.drain(0..remove).collect();
             let mut pushed = 0isize;
             for row in removed {

@@ -804,6 +804,8 @@ dependencies = [
 name = "koga-pty"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "koga-core",
+ "koga-protocol",
  "libc",
  "portable-pty",
 ]

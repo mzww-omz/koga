@@ -33,7 +33,7 @@ pub struct SpawnOptions {
     pub rows: u16,
     /// Extra environment variables (on top of the inherited environment).
     pub env: Vec<(String, String)>,
-    /// TERM value to advertise. Must match the terminfo koga installs.
+    /// Requested TERM. On macOS, missing koga terminfo falls back to xterm-256color.
     pub term: String,
 }
 
@@ -82,6 +82,22 @@ impl From<std::io::Error> for PtyError {
     }
 }
 
+// Without cursor-left capabilities, macOS zsh ZLE emits a bare space
+// when deleting a character. Check the same database the child will use.
+#[cfg(target_os = "macos")]
+fn child_term(opts: &SpawnOptions) -> &str {
+    if opts.term == "koga"
+        && !std::process::Command::new("/usr/bin/infocmp")
+            .arg("koga")
+            .envs(opts.env.iter().map(|(key, value)| (key, value)))
+            .output()
+            .is_ok_and(|result| result.status.success())
+    {
+        return "xterm-256color";
+    }
+    &opts.term
+}
+
 impl PtySession {
     /// Spawn the child in a new PTY of the given size.
     pub fn spawn(opts: &SpawnOptions) -> Result<PtySession, PtyError> {
@@ -110,6 +126,9 @@ impl PtySession {
             cmd.cwd(cwd);
         }
         // koga-controlled environment. TERM must match installed terminfo.
+        #[cfg(target_os = "macos")]
+        cmd.env("TERM", child_term(opts));
+        #[cfg(not(target_os = "macos"))]
         cmd.env("TERM", &opts.term);
         cmd.env("COLORTERM", "truecolor");
         if std::env::var_os("LANG").is_none() {
@@ -293,7 +312,69 @@ mod tests {
         reader.read_to_end(&mut output).expect("read");
         session.wait().expect("wait");
         let text = String::from_utf8_lossy(&output);
-        assert!(text.contains("koga|truecolor"), "env was: {text:?}");
+        #[cfg(target_os = "macos")]
+        let expected = child_term(&opts);
+        #[cfg(not(target_os = "macos"))]
+        let expected = &opts.term;
+        assert!(
+            text.contains(&format!("{expected}|truecolor")),
+            "env was: {text:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn zle_erases_without_installed_koga_terminfo() {
+        let opts = SpawnOptions {
+            command: Some(vec!["/bin/zsh".into(), "-f".into(), "-i".into()]),
+            env: vec![
+                ("TERMINFO".into(), "/dev/null".into()),
+                ("TERMINFO_DIRS".into(), "/dev/null".into()),
+                ("HOME".into(), "/var/empty".into()),
+                ("PS1".into(), "test> ".into()),
+                ("HISTFILE".into(), "/dev/null".into()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(child_term(&opts), "xterm-256color");
+        let mut session = PtySession::spawn(&opts).unwrap();
+        let mut reader = session.take_reader();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0; 1024];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut term = koga_core::Terminal::new(80, 24, 0);
+        let mut parser = koga_protocol::Processor::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for (input, expected) in [
+            (None, "test> "),
+            (Some(b'v'), "test> v"),
+            (Some(b'i'), "test> vi"),
+            (Some(b'm'), "test> vim"),
+            (Some(127), "test> vi"),
+            (Some(127), "test> v"),
+            (Some(127), "test> "),
+        ] {
+            if let Some(byte) = input {
+                session.writer().write_all(&[byte]).unwrap();
+            }
+            loop {
+                let point = term.cursor().point;
+                let row = term.grid().screen_line(point.line).text();
+                if point.col == expected.len() && row.trim_end() == expected.trim_end() {
+                    break;
+                }
+                let chunk = rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|_| panic!("expected {expected:?}, got {row:?} at {point:?}"));
+                parser.feed(&chunk, &mut term);
+            }
+        }
     }
 
     #[test]

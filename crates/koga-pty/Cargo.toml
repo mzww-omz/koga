@@ -8,3 +8,7 @@ license.workspace = true
 [dependencies]
 portable-pty.workspace = true
 libc.workspace = true
+
+[dev-dependencies]
+koga-core = { path = "../koga-core" }
+koga-protocol = { path = "../koga-protocol" }

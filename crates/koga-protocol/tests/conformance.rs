@@ -20,6 +20,22 @@ fn screen_line(t: &Terminal, line: isize) -> String {
         .to_string()
 }
 
+#[test]
+fn fragmented_editor_erase_sequences() {
+    for erase in [b"\x08 \x08".as_slice(), b"\x1b[D\x1b[K", b"\x08\x1b[K"] {
+        let mut t = Terminal::new(80, 24, 0);
+        let mut p = Processor::new();
+        feed(&mut p, &mut t, "vim");
+        for remaining in (0..3).rev() {
+            for byte in erase {
+                p.feed(&[*byte], &mut t);
+            }
+            assert_eq!(t.cursor().point.col, remaining);
+            assert_eq!(screen_line(&t, 0), "vim"[..remaining]);
+        }
+    }
+}
+
 /// State invariants that must hold after *any* input, fuzzed or not.
 fn assert_consistent(t: &Terminal) {
     // Cursor within bounds.

@@ -30,8 +30,9 @@ use crate::diag;
 pub struct MetalSurface {
     layer: Retained<CAMetalLayer>,
     renderer: MetalRenderer,
-    frames_presented: u64,
-    pub input_time: Option<f64>,
+    frame_sequence: u64,
+    input_sequence: u64,
+    first_pending: u64,
     pub model_time: f64,
     pub profile: bool,
 }
@@ -77,6 +78,19 @@ impl MetalSurface {
         // VSync: display-synchronized presentation (matches the GL
         // backend's SwapInterval::Wait(1)).
         layer.setDisplaySyncEnabled(true);
+        // Limit queued presentations during sustained output. Keep the
+        // three-drawable configuration available for controlled comparisons.
+        let profile = std::env::var("KOGA_PROFILE").as_deref() == Ok("1");
+        let triple = profile && std::env::var("KOGA_PROFILE_DRAWABLES").as_deref() == Ok("3");
+        layer.setMaximumDrawableCount(if triple { 3 } else { 2 });
+        if profile {
+            eprintln!(
+                "layer {} {} {}",
+                layer.maximumDrawableCount(),
+                layer.presentsWithTransaction(),
+                layer.displaySyncEnabled()
+            );
+        }
         // Interpret drawable values as sRGB. Without this, CAMetalLayer
         // falls back to the window's color space (Display P3 on
         // wide-gamut Macs), which would shift every configured color
@@ -99,10 +113,11 @@ impl MetalSurface {
         Ok(Self {
             layer,
             renderer,
-            frames_presented: 0,
-            input_time: None,
+            frame_sequence: 0,
+            input_sequence: 0,
+            first_pending: 0,
             model_time: 0.0,
-            profile: std::env::var("KOGA_PROFILE").as_deref() == Ok("1"),
+            profile,
         })
     }
 
@@ -117,19 +132,40 @@ impl MetalSurface {
         self.renderer.resize(width, height);
     }
 
+    pub fn record_input(&mut self, kind: &str) {
+        if !self.profile {
+            return;
+        }
+        self.input_sequence += 1;
+        if self.first_pending == 0 {
+            self.first_pending = self.input_sequence;
+        }
+        eprintln!(
+            "input {} {:.9} {kind}",
+            self.input_sequence,
+            objc2_quartz_core::CACurrentMediaTime()
+        );
+    }
+
     /// Render one frame and present it. Called only when the app has
     /// damage (event-driven; no fixed FPS loop).
     pub fn render(&mut self, scene: &Scene, fs: &FontSystem) {
         let acquire = objc2_quartz_core::CACurrentMediaTime();
+        let sequence = self.frame_sequence + 1;
+        self.frame_sequence = sequence;
         let Some(drawable) = self.layer.nextDrawable() else {
             // No drawable available right now (e.g. window occluded);
             // skip the frame rather than blocking.
-            if self.frames_presented == 0 {
+            if sequence == 1 {
                 diag!("metal: nextDrawable returned nil (occluded or not yet visible)");
+            }
+            if self.profile {
+                eprintln!("unavailable {sequence} {acquire:.9}");
             }
             return;
         };
-        if self.frames_presented == 0 {
+        let acquired = objc2_quartz_core::CACurrentMediaTime();
+        if sequence == 1 {
             diag!(
                 "metal: first drawable acquired {}x{}",
                 drawable.texture().width(),
@@ -142,16 +178,23 @@ impl MetalSurface {
         let md: &ProtocolObject<dyn MTLDrawable> = drawable_ref.as_ref();
         if self.profile {
             self.renderer.timing = Some((
-                self.input_time.take().unwrap_or_default(),
+                sequence,
+                self.first_pending,
+                self.input_sequence,
                 self.model_time,
                 acquire,
+                acquired,
             ));
         }
         self.renderer.render(scene, fs, &texture, md);
-        self.frames_presented += 1;
-        if self.frames_presented == 1 {
+        if self.renderer.timing.take().is_some() {
+            eprintln!("aborted {sequence}");
+        } else {
+            self.first_pending = 0;
+        }
+        if self.frame_sequence == 1 {
             diag!(
-                "metal: first frame presented (draw_calls={} rect_verts={} glyph_verts={})",
+                "metal: first frame submitted (draw_calls={} rect_verts={} glyph_verts={})",
                 self.renderer.last_draw_calls,
                 self.renderer.last_rect_vertices,
                 self.renderer.last_glyph_vertices

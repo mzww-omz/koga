@@ -663,12 +663,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                                 && matches!(event.logical_key, Key::Named(NamedKey::Enter)));
                         if !consumed && event.state == winit::event::ElementState::Pressed {
                             #[cfg(target_os = "macos")]
-                            if app.backend.surface.profile {
-                                app.backend
-                                    .surface
-                                    .input_time
-                                    .get_or_insert_with(|| objc2_quartz_core::CACurrentMediaTime());
-                            }
+                            app.backend.surface.record_input("key");
                             app.on_key(&event);
                         }
                     }
@@ -680,12 +675,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                             && !app.tabs[app.active].ime.preedit.is_empty();
                         committed = cfg!(target_os = "macos") && matches!(&ime, Ime::Commit(_));
                         #[cfg(target_os = "macos")]
-                        if app.backend.surface.profile {
-                            app.backend
-                                .surface
-                                .input_time
-                                .get_or_insert_with(|| objc2_quartz_core::CACurrentMediaTime());
-                        }
+                        app.backend.surface.record_input("ime");
                         app.on_ime(ime);
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
@@ -695,6 +685,8 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         app.on_cursor_moved(position);
                     }
                     WindowEvent::MouseWheel { delta, .. } => {
+                        #[cfg(target_os = "macos")]
+                        app.backend.surface.record_input("wheel");
                         app.on_mouse_wheel(delta);
                     }
                     _ => {}

@@ -149,7 +149,7 @@ pub struct MetalRenderer {
     /// Uploaded image textures keyed by SceneImage id.
     image_textures: std::collections::HashMap<u64, Retained<ProtocolObject<dyn MTLTexture>>>,
     /// Optional host timestamps for input, model start and drawable acquisition.
-    pub timing: Option<(f64, f64, f64)>,
+    pub timing: Option<(u64, u64, u64, f64, f64, f64)>,
     /// Committed command buffers not yet known to have completed.
     in_flight: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     width: u32,
@@ -664,16 +664,17 @@ impl MetalRenderer {
 
         encoder.endEncoding();
         command_buffer.presentDrawable(drawable);
-        if let Some((input, model, acquire)) = self.timing.take() {
+        if let Some((seq, first, last, model, acquire, acquired)) = self.timing.take() {
             use objc2_quartz_core::CACurrentMediaTime as now;
             let id = drawable.drawableID();
-            let submit = now();
+
             let completed = block2::RcBlock::new(
                 move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                     // Metal supplies a live command buffer for this callback.
                     let buffer = unsafe { buffer.as_ref() };
                     eprintln!(
-                        "gpu {id} {submit:.9} {:.9} {:.9}",
+                        "gpu {seq} {:.9} {:.9} {:.9}",
+                        now(),
                         buffer.GPUStartTime(),
                         buffer.GPUEndTime()
                     );
@@ -682,9 +683,18 @@ impl MetalRenderer {
             let presented =
                 block2::RcBlock::new(move |frame: NonNull<ProtocolObject<dyn MTLDrawable>>| {
                     // The drawable is valid for the duration of the handler.
-                    let time = unsafe { frame.as_ref() }.presentedTime();
-                    eprintln!("present {id} {input:.9} {model:.9} {acquire:.9} {time:.9}");
+                    let drawable = unsafe { frame.as_ref() };
+                    let time = drawable.presentedTime();
+                    eprintln!(
+                        "present {seq} {} {time:.9} {:.9}",
+                        drawable.drawableID(),
+                        now()
+                    );
                 });
+            eprintln!(
+                "submit {seq} {id} {first} {last} {model:.9} {acquire:.9} {acquired:.9} {:.9}",
+                now()
+            );
             // Metal copies both blocks and owns them until invocation.
             unsafe {
                 command_buffer.addCompletedHandler(block2::RcBlock::as_ptr(&completed));

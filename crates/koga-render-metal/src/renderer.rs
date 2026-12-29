@@ -142,10 +142,14 @@ pub struct MetalRenderer {
     atlas_textures: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
     /// Write counter of each uploaded page (re-upload on change).
     atlas_uploaded_writes: Vec<u64>,
+    /// Font-cache generation for the monochrome upload counters.
+    atlas_uploaded_epoch: u64,
     /// Uploaded COLOR atlas textures (RGBA8), indexed by page.
     color_atlas_textures: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
     /// Write counter of each uploaded color page.
     color_atlas_uploaded_writes: Vec<u64>,
+    /// Font-cache generation for the color upload counters.
+    color_atlas_uploaded_epoch: u64,
     /// Uploaded image textures keyed by SceneImage id.
     image_textures: std::collections::HashMap<u64, Retained<ProtocolObject<dyn MTLTexture>>>,
     /// Optional host timestamps for input, model start and drawable acquisition.
@@ -220,8 +224,10 @@ impl MetalRenderer {
             image_pipeline,
             atlas_textures: Vec::new(),
             atlas_uploaded_writes: Vec::new(),
+            atlas_uploaded_epoch: 0,
             color_atlas_textures: Vec::new(),
             color_atlas_uploaded_writes: Vec::new(),
+            color_atlas_uploaded_epoch: 0,
             image_textures: std::collections::HashMap::new(),
             timing: None,
             in_flight: Vec::new(),
@@ -877,6 +883,11 @@ impl MetalRenderer {
             self.color_atlas_textures.resize(idx + 1, None);
             self.color_atlas_uploaded_writes.resize(idx + 1, u64::MAX);
         }
+        let epoch = fs.cache_epoch();
+        if self.color_atlas_uploaded_epoch != epoch {
+            self.color_atlas_uploaded_writes.fill(u64::MAX);
+            self.color_atlas_uploaded_epoch = epoch;
+        }
         let needs_upload = self.color_atlas_textures[idx].is_none()
             || self.color_atlas_uploaded_writes[idx] != atlas_page.write_counter;
         if !needs_upload {
@@ -932,6 +943,11 @@ impl MetalRenderer {
         if self.atlas_textures.len() <= idx {
             self.atlas_textures.resize(idx + 1, None);
             self.atlas_uploaded_writes.resize(idx + 1, u64::MAX);
+        }
+        let epoch = fs.cache_epoch();
+        if self.atlas_uploaded_epoch != epoch {
+            self.atlas_uploaded_writes.fill(u64::MAX);
+            self.atlas_uploaded_epoch = epoch;
         }
         let needs_upload = self.atlas_textures[idx].is_none()
             || self.atlas_uploaded_writes[idx] != atlas_page.write_counter;

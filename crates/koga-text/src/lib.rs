@@ -19,7 +19,14 @@
 //! supported; emoji then fall back to monochrome outline fonts.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+static NEXT_CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn next_cache_epoch() -> u64 {
+    NEXT_CACHE_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
 
 use fontdb::{Database, Family, Query, Style, Weight};
 
@@ -42,9 +49,94 @@ pub struct Face {
     pub family: String,
     pub bold: bool,
     pub italic: bool,
+    post_script_name: String,
+    source: String,
     data: Arc<[u8]>,
     index: u32,
     fontdue: fontdue::Font,
+}
+
+/// One-shot description of a selected font face. Constructing this is
+/// intentionally explicit so normal rendering pays no logging cost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaceDiagnostics {
+    pub family: String,
+    pub post_script_name: String,
+    pub source: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl std::fmt::Display for FaceDiagnostics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let style = match (self.bold, self.italic) {
+            (true, true) => "bold italic",
+            (true, false) => "bold",
+            (false, true) => "italic",
+            (false, false) => "regular",
+        };
+        let name = if self.post_script_name.is_empty() {
+            &self.family
+        } else {
+            &self.post_script_name
+        };
+        write!(f, "{} ({}, {}), {}", name, self.family, style, self.source)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FallbackDiagnostics {
+    pub requested_family: String,
+    pub resolved: Option<FaceDiagnostics>,
+}
+
+/// Font resolution snapshot for startup, reload, and `--diagnostics`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontDiagnostics {
+    pub requested_family: String,
+    pub resolved_family: Option<String>,
+    pub selected_face: Option<FaceDiagnostics>,
+    pub fallback_chain: Vec<FallbackDiagnostics>,
+    pub px_size: f32,
+    pub cell_width: f32,
+    pub cell_height: f32,
+}
+
+impl FontDiagnostics {
+    /// Concise human-readable lines; no timestamps or per-frame data.
+    pub fn lines(&self) -> Vec<String> {
+        let fallback = if self.fallback_chain.is_empty() {
+            "none".to_string()
+        } else {
+            self.fallback_chain
+                .iter()
+                .map(|entry| match &entry.resolved {
+                    Some(face) => format!("{} => {}", entry.requested_family, face),
+                    None => format!("{} => unavailable", entry.requested_family),
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        vec![
+            format!("requested family: {:?}", self.requested_family),
+            format!(
+                "resolved family: {}",
+                self.resolved_family.as_deref().unwrap_or("unavailable")
+            ),
+            format!(
+                "selected face: {}",
+                self.selected_face
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "unavailable".to_string())
+            ),
+            format!("fallback chain: {fallback}"),
+            format!(
+                "effective size: {:.2}px; cell {:.0}x{:.0}px",
+                self.px_size, self.cell_width, self.cell_height
+            ),
+        ]
+    }
 }
 
 impl Face {
@@ -57,6 +149,27 @@ impl Face {
     fn rustybuzz_face(&self) -> Option<rustybuzz::Face<'_>> {
         rustybuzz::Face::from_slice(&self.data, self.index)
     }
+}
+
+fn format_font_source(source: &fontdb::Source) -> String {
+    match source {
+        fontdb::Source::Binary(_) => "<memory>".to_string(),
+        fontdb::Source::File(path) => path.display().to_string(),
+        fontdb::Source::SharedFile(path, _) => path.display().to_string(),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn font_post_script_name(data: &[u8], index: u32) -> String {
+    ttf_parser::Face::parse(data, index)
+        .ok()
+        .and_then(|face| {
+            face.names()
+                .into_iter()
+                .find(|name| name.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
+                .and_then(|name| name.to_string())
+        })
+        .unwrap_or_default()
 }
 
 /// Cell metrics derived from the primary font.
@@ -80,11 +193,15 @@ pub struct FontSystem {
     face_index: HashMap<(String, bool, bool), FaceId>,
     /// char → FaceId fallback resolution cache.
     char_face: HashMap<(char, bool, bool), Option<FaceId>>,
-    /// Primary family name.
+    /// Family actually used for primary metrics after any explicit substitution.
     primary_family: String,
+    /// Originally requested family, retained for diagnostics and warnings.
+    requested_family: String,
     /// Configured fallback families (tried in order).
     fallback_families: Vec<String>,
     pub cache: GlyphCache,
+    /// Unique generation for GPU upload invalidation across FontSystem replacement.
+    cache_epoch: u64,
     px_size: f32,
     line_height: f32,
     /// Extra pixels added to each cell's advance (config font.letter_spacing).
@@ -156,8 +273,10 @@ impl FontSystem {
             face_index: HashMap::new(),
             char_face: HashMap::new(),
             primary_family: primary_family.to_string(),
+            requested_family: primary_family.to_string(),
             fallback_families: fallback.to_vec(),
             cache: GlyphCache::new(),
+            cache_epoch: next_cache_epoch(),
             px_size,
             line_height,
             letter_spacing: 0.0,
@@ -177,8 +296,91 @@ impl FontSystem {
             color_atlas: cbdt::ColorAtlas::default(),
         };
         fs.ensure_family_loaded(primary_family, false, false);
+        if fs.primary_face().is_none() {
+            // An unavailable primary must never disappear into fontdb's
+            // generic query. Prefer a configured fallback, then make the
+            // final monospace substitution explicit to the caller.
+            for family in fs.fallback_families.clone() {
+                if fs.ensure_family_loaded(&family, false, false).is_some() {
+                    fs.primary_family = family;
+                    break;
+                }
+            }
+        }
+        if fs.primary_face().is_none() && !primary_family.eq_ignore_ascii_case("monospace") {
+            fs.primary_family = "monospace".to_string();
+            fs.ensure_family_loaded("monospace", false, false);
+        }
         fs.recompute_metrics();
         fs
+    }
+
+    /// Originally requested primary family.
+    pub fn requested_family(&self) -> &str {
+        &self.requested_family
+    }
+
+    /// Primary family selected after configured fallback/substitution.
+    pub fn primary_family(&self) -> &str {
+        &self.primary_family
+    }
+
+    /// Regular primary face, if any font could be loaded.
+    pub fn primary_face(&self) -> Option<FaceId> {
+        self.face_index
+            .get(&(self.primary_family.clone(), false, false))
+            .copied()
+    }
+
+    /// Whether the requested primary was replaced by another family.
+    pub fn primary_was_substituted(&self) -> bool {
+        self.requested_family != self.primary_family
+    }
+
+    pub fn resolved_family(&self) -> Option<&str> {
+        self.primary_face().map(|id| self.face(id).family.as_str())
+    }
+
+    /// Resolve and describe the primary and configured fallback chain.
+    /// Call only for one-shot diagnostics: unresolved entries may invoke
+    /// the platform font matcher and load font files.
+    pub fn diagnostics(&mut self) -> FontDiagnostics {
+        self.ensure_family_loaded(&self.primary_family.clone(), false, false);
+        let selected_face = self.primary_face().map(|id| self.face_diagnostics(id));
+        let fallback_chain = self
+            .fallback_families
+            .clone()
+            .into_iter()
+            .map(|family| {
+                let resolved = self
+                    .ensure_family_loaded(&family, false, false)
+                    .map(|id| self.face_diagnostics(id));
+                FallbackDiagnostics {
+                    requested_family: family,
+                    resolved,
+                }
+            })
+            .collect();
+        FontDiagnostics {
+            requested_family: self.requested_family.clone(),
+            resolved_family: self.resolved_family().map(str::to_string),
+            selected_face,
+            fallback_chain,
+            px_size: self.px_size,
+            cell_width: self.metrics.cell_width,
+            cell_height: self.metrics.cell_height,
+        }
+    }
+
+    fn face_diagnostics(&self, id: FaceId) -> FaceDiagnostics {
+        let face = self.face(id);
+        FaceDiagnostics {
+            family: face.family.clone(),
+            post_script_name: face.post_script_name.clone(),
+            source: face.source.clone(),
+            bold: face.bold,
+            italic: face.italic,
+        }
     }
 
     pub fn set_ligatures(&mut self, enabled: bool) {
@@ -199,12 +401,19 @@ impl FontSystem {
         }
         self.px_size = px;
         self.cache.clear();
+        self.cache_epoch = next_cache_epoch();
         self.clear_shaped_runs();
         self.recompute_metrics();
     }
 
     pub fn px_size(&self) -> f32 {
         self.px_size
+    }
+
+    /// Changes whenever cached glyph identities may have changed. GPU
+    /// backends use this in addition to per-page write counters.
+    pub fn cache_epoch(&self) -> u64 {
+        self.cache_epoch
     }
 
     /// Set extra per-cell advance in pixels. Glyph bitmaps are unaffected
@@ -255,21 +464,45 @@ impl FontSystem {
                 return Some(id);
             }
         }
+        // fontdb queries try each family in order. Supplying generic
+        // families after a specific name would silently turn an unknown
+        // family into an unrelated font, so specific names must be exact.
+        let name = Family::Name(family);
+        let generic = match family.to_ascii_lowercase().as_str() {
+            "monospace" => Some(Family::Monospace),
+            "sans-serif" | "system-ui" | "emoji" => Some(Family::SansSerif),
+            "serif" | "math" | "fangsong" => Some(Family::Serif),
+            "cursive" => Some(Family::Cursive),
+            "fantasy" => Some(Family::Fantasy),
+            _ => None,
+        };
+        let families = match &generic {
+            Some(family) => std::slice::from_ref(family),
+            None => std::slice::from_ref(&name),
+        };
         let query = Query {
-            families: &[Family::Name(family), Family::Monospace, Family::SansSerif],
+            families,
             weight: if bold { Weight::BOLD } else { Weight::NORMAL },
             style: if italic { Style::Italic } else { Style::Normal },
             ..Query::default()
         };
         let id = self.db.query(&query)?;
-        let (data, index, face_family) = self.db.with_face_data(id, |data, index| {
-            let fam = self
-                .db
-                .face(id)
-                .map(|f| f.families.first().map(|n| n.0.clone()).unwrap_or_default())
-                .unwrap_or_default();
-            (data.to_vec(), index, fam)
-        })?;
+        let (data, index, face_family, post_script_name, source) =
+            self.db.with_face_data(id, |data, index| {
+                let info = self.db.face(id)?;
+                let fam = info
+                    .families
+                    .first()
+                    .map(|n| n.0.clone())
+                    .unwrap_or_default();
+                Some((
+                    data.to_vec(),
+                    index,
+                    fam,
+                    info.post_script_name.clone(),
+                    format_font_source(&info.source),
+                ))
+            })??;
         let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
         let fontdue = fontdue::Font::from_bytes(
             data.clone(),
@@ -289,6 +522,8 @@ impl FontSystem {
             },
             bold,
             italic,
+            post_script_name,
+            source,
             data,
             index,
             fontdue,
@@ -300,6 +535,7 @@ impl FontSystem {
     /// Load a face directly from a font file (used by the fontconfig
     /// resolution path). `index` selects the face within .ttc
     /// collections. Returns None when the file cannot be parsed.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[allow(clippy::too_many_arguments)]
     fn load_face_file(
         &mut self,
@@ -324,6 +560,7 @@ impl FontSystem {
         )
         .ok()?;
         let face_id = self.faces.len();
+        let post_script_name = font_post_script_name(&data, index);
         self.faces.push(Face {
             id: face_id,
             family: if face_family.is_empty() {
@@ -333,6 +570,8 @@ impl FontSystem {
             },
             bold,
             italic,
+            post_script_name,
+            source: file.display().to_string(),
             data,
             index,
             fontdue,
@@ -407,17 +646,24 @@ impl FontSystem {
                     let loaded = self.db.with_face_data(fid, |data, index| {
                         let face = ttf_parser::Face::parse(data, index).ok()?;
                         if face.glyph_index(c).is_some() {
-                            let fam = self
-                                .db
-                                .face(fid)
-                                .and_then(|f| f.families.first().map(|n| n.0.clone()))
+                            let info = self.db.face(fid)?;
+                            let fam = info
+                                .families
+                                .first()
+                                .map(|n| n.0.clone())
                                 .unwrap_or_default();
-                            Some((data.to_vec(), index, fam))
+                            Some((
+                                data.to_vec(),
+                                index,
+                                fam,
+                                info.post_script_name.clone(),
+                                format_font_source(&info.source),
+                            ))
                         } else {
                             None
                         }
                     });
-                    if let Some(Some((data, index, fam))) = loaded {
+                    if let Some(Some((data, index, fam, post_script_name, source))) = loaded {
                         let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
                         if let Ok(fontdue) = fontdue::Font::from_bytes(
                             data.clone(),
@@ -432,6 +678,8 @@ impl FontSystem {
                                 family: fam.clone(),
                                 bold,
                                 italic,
+                                post_script_name,
+                                source,
                                 data,
                                 index,
                                 fontdue,

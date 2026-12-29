@@ -77,6 +77,8 @@ pub struct GuiOptions {
     pub config: Config,
     /// Path the config was loaded from (for hot reload). Empty = no reload.
     pub config_path: std::path::PathBuf,
+    /// Preserved load result: `file` or `defaults (file missing)`.
+    pub config_source: &'static str,
     /// Requested grid geometry (CLI --cols/--rows or config window.columns/
     /// lines). The window is sized so the grid is exactly this many cells.
     pub cols: u16,
@@ -97,6 +99,7 @@ impl Default for GuiOptions {
         GuiOptions {
             config: Config::default(),
             config_path: std::path::PathBuf::new(),
+            config_source: "defaults (file missing)",
             cols: 80,
             rows: 24,
             command: None,
@@ -267,6 +270,8 @@ struct App {
     screenshot_taken: bool,
     scale_factor: f64,
     base_px_size: f32,
+    /// Loaded configuration size, preserved across temporary Ctrl+/- changes.
+    configured_font_size: f32,
     cursor_pos: Cell<Option<PhysicalPosition<f64>>>,
 }
 
@@ -417,6 +422,13 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
     );
     fs.set_ligatures(cfg.font.ligatures);
     fs.set_letter_spacing(cfg.font.letter_spacing * scale_factor as f32);
+    report_font_resolution(
+        &options.config_path,
+        options.config_source,
+        cfg,
+        &mut fs,
+        scale_factor,
+    );
     let metrics = fs.metrics();
     diag!(
         "font: px={} cell={}x{} baseline={} scale={}",
@@ -517,6 +529,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         screenshot_taken: false,
         scale_factor,
         base_px_size,
+        configured_font_size: cfg.font.size,
         cursor_pos: Cell::new(None),
     };
 
@@ -532,7 +545,7 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
 
     // Config hot-reload watcher: polls the file mtime (no inotify
     // dependency; 500ms granularity is imperceptible for config edits).
-    if !options.config_path.as_os_str().is_empty() {
+    if config_hot_reload_enabled(cfg, &options.config_path) {
         let path = options.config_path.clone();
         let proxy_cfg = proxy.clone();
         std::thread::spawn(move || {
@@ -921,6 +934,53 @@ fn box_blur_pass(pixels: &mut [u8], w: usize, h: usize, r: usize, horizontal: bo
     }
 }
 
+fn config_hot_reload_enabled(cfg: &Config, path: &std::path::Path) -> bool {
+    cfg.general.hot_reload && !path.as_os_str().is_empty()
+}
+
+fn changed_font_size(current: f32, configured: f32, delta: f32) -> f32 {
+    if delta == 0.0 {
+        configured
+    } else {
+        (current + delta).clamp(koga_config::MIN_FONT_SIZE, koga_config::MAX_FONT_SIZE)
+    }
+}
+
+fn report_font_resolution(
+    config_path: &std::path::Path,
+    config_source: &str,
+    cfg: &Config,
+    fs: &mut FontSystem,
+    scale: f64,
+) {
+    let requested = fs.requested_family();
+    let resolved = fs.resolved_family().map(str::to_string);
+    if fs.primary_was_substituted() {
+        eprintln!(
+            "koga: requested font family {requested:?} is unavailable; using {:?} (resolved {})",
+            fs.primary_family(),
+            resolved.as_deref().unwrap_or("unavailable")
+        );
+    } else if resolved.is_none() {
+        eprintln!(
+            "koga: requested font family {requested:?} is unavailable; no font could be loaded"
+        );
+    }
+    if !diag::enabled() {
+        return;
+    }
+    diag!(
+        "config: path={} source={} requested_size={}pt scale={}",
+        config_path.display(),
+        config_source,
+        cfg.font.size,
+        scale
+    );
+    for line in fs.diagnostics().lines() {
+        diag!("font: {line}");
+    }
+}
+
 fn make_render_config(cfg: &Config, scale: f64) -> RenderConfig {
     let hex =
         |s: &str| koga_config::parse_hex_color(s).unwrap_or(koga_core::color::Rgb::new(0, 0, 0));
@@ -1195,13 +1255,16 @@ impl App {
     /// the previous config stays active.
     fn reload_config(&mut self) {
         let path = self.config_path.clone();
-        if path.as_os_str().is_empty() {
+        if !config_hot_reload_enabled(&self.config, &path) {
             return;
         }
         match koga_config::Config::load(&path) {
             Ok(new_cfg) => {
                 let font_changed = new_cfg.font != self.config.font;
                 self.config = new_cfg;
+                // The file is the reset baseline even when it equals a
+                // temporarily zoomed active size (so font_changed is false).
+                self.configured_font_size = self.config.font.size;
                 let scale = self.window.scale_factor();
                 self.scale_factor = scale;
                 if font_changed {
@@ -1216,6 +1279,7 @@ impl App {
                     );
                     fs.set_ligatures(self.config.font.ligatures);
                     fs.set_letter_spacing(self.config.font.letter_spacing * scale as f32);
+                    report_font_resolution(&path, "file", &self.config, &mut fs, scale);
                     self.fs = fs;
                     self.base_px_size = px;
                 }
@@ -1838,11 +1902,7 @@ impl App {
     }
 
     fn change_font_size(&mut self, delta: f32) {
-        let new_size = if delta == 0.0 {
-            self.config.font.size
-        } else {
-            (self.config.font.size + delta).clamp(4.0, 96.0)
-        };
+        let new_size = changed_font_size(self.config.font.size, self.configured_font_size, delta);
         if (new_size - self.config.font.size).abs() < 0.01 {
             return;
         }
@@ -1879,6 +1939,33 @@ fn apply_ime_event(enabled: &mut bool, state: &mut ImeComposition, event: Ime) -
         }
     }
     None
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn hot_reload_requires_enabled_config_and_a_path() {
+        let mut cfg = Config::default();
+        let path = PathBuf::from("/tmp/koga-test/koga.toml");
+        assert!(config_hot_reload_enabled(&cfg, &path));
+        assert!(!config_hot_reload_enabled(&cfg, PathBuf::new().as_path()));
+        cfg.general.hot_reload = false;
+        assert!(!config_hot_reload_enabled(&cfg, &path));
+    }
+
+    #[test]
+    fn font_size_reset_uses_loaded_configuration() {
+        let increased = changed_font_size(12.0, 12.0, 1.0);
+        assert_eq!(increased, 13.0);
+        assert_eq!(changed_font_size(increased, 12.0, 1.0), 14.0);
+        assert_eq!(changed_font_size(14.0, 12.0, 0.0), 12.0);
+        assert_eq!(changed_font_size(128.0, 128.0, 1.0), 129.0);
+        assert_eq!(changed_font_size(3.0, 3.0, -1.0), 2.0);
+        assert_eq!(changed_font_size(512.0, 12.0, 1.0), 512.0);
+        assert_eq!(changed_font_size(1.0, 12.0, -1.0), 1.0);
+    }
 }
 
 #[cfg(test)]

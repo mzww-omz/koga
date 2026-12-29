@@ -97,11 +97,11 @@
 | OSC-133 | `OSC 133 ; X ST` | OSC | implemented | FinalTerm spec | 1 | Markers stored per line; semantic use is renderer-layer |
 | OSC-633 | `OSC 633 ; X ST` | OSC | implemented | VS Code spec | 1 | — |
 | OSC-777 | `OSC 777 ; msg ST` | OSC | partial | rxvt | 1 | Surfaced as AppEvent::Notify |
-| OSC-1337 | `OSC 1337 ; File=... ST` | OSC | not-implemented | iTerm2 | 0 | Image protocols planned; not advertised |
+| OSC-1337 | `OSC 1337 ; File=... ST` | OSC | partial | iTerm2 | 2 | inline=1 PNG/JPEG displayed; downloads (inline=0) not implemented; multipart and % sizes unsupported |
 | DECRQSS | `DCS $ q ... ST` | DCS | partial | VT510 | 1 | Only 'r' and 'm' answered; others get DCS 0 $ r (invalid) |
 | XTGETTCAP | `DCS + q hex ST` | DCS | implemented | xterm | 1 | Unknown caps answered with empty value |
-| SIXEL | `DCS ... q ... ST` | DCS | not-implemented | SIXEL spec | 0 | Payload consumed and discarded; DA1 does not advertise feature 4 |
-| KITTY-GRAPHICS | `APC G ... ST` | APC | not-implemented | Kitty spec | 0 | APC consumed and discarded |
+| SIXEL | `DCS ... q ... ST` | DCS | partial | SIXEL spec | 2 | Raster attributes, color registers, repeats, bands displayed and advertised in DA1 (GUI builds); cursor does not advance past the image (v1); macros unsupported |
+| KITTY-GRAPHICS | `APC G ... ST` | APC | partial | Kitty spec | 3 | Direct transmission (PNG/RGB/RGBA), chunked, placement, delete all/visible/cursor, error responses; file/shared-memory mediums refused; unicode placeholders, animation, frames unsupported |
 | DA2 | `CSI > c` | CSI | implemented | xterm | 1 | — |
 | DA3 | `CSI = c` | CSI | not-implemented | xterm | 0 | Deliberately not answered rather than answered wrongly |
 | MODIFY-OTHERKEYS | `CSI > 4 ; m` | CSI | partial | xterm | 1 | Mode accepted; key encoding is app-layer |

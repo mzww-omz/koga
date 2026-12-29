@@ -1,0 +1,31 @@
+[koga-diag] run: os=linux arch=x86_64
+[koga-diag] run: font="DejaVu Sans Mono" size=12 fallbacks=0
+[koga-diag] event loop created
+[koga-diag] GL renderer: Mesa / llvmpipe (LLVM 20.1.2, 256 bits)
+[koga-diag] GL version: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5
+[koga-diag] GL surface: 408x208
+[koga-diag] window: physical=408x208 scale=1
+[koga-diag] config: path=/tmp/koga-config-reload.3vvt6k/koga.toml source=file requested_size=12pt scale=1
+[koga-diag] font: requested family: "DejaVu Sans Mono"
+[koga-diag] font: resolved family: DejaVu Sans Mono
+[koga-diag] font: selected face: DejaVu Sans Mono (DejaVu Sans Mono, regular), /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+[koga-diag] font: fallback chain: none
+[koga-diag] font: effective size: 16.00px; cell 10x19px
+[koga-diag] font: px=16 cell=10x19 baseline=15 scale=1
+[koga-diag] resize window to fit 40x10 grid: 408x208 -> 408x198
+[koga-diag] pty: spawning cmd=Some(["/bin/sh", "-c", "echo $$ > \"$1\"; printf \"reload-marker\\n\"; sleep 30", "sh", "/tmp/koga-config-reload.3vvt6k/session.pid"]) cwd=None 40x10
+[koga-diag] pty: spawned ok (title="sh")
+[koga-diag] frame elapsed_us=12237 model_us=14 submit_us=11514 glyphs=0 cached=0
+[koga-diag] frame elapsed_us=26710 model_us=120 submit_us=14255 glyphs=13 cached=9
+[koga-diag] config: path=/tmp/koga-config-reload.3vvt6k/koga.toml source=file requested_size=18pt scale=1
+[koga-diag] font: requested family: "DejaVu Sans Mono"
+[koga-diag] font: resolved family: DejaVu Sans Mono
+[koga-diag] font: selected face: DejaVu Sans Mono (DejaVu Sans Mono, regular), /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+[koga-diag] font: fallback chain: none
+[koga-diag] font: effective size: 24.00px; cell 15x28px
+koga: config reloaded from /tmp/koga-config-reload.3vvt6k/koga.toml
+[koga-diag] frame elapsed_us=2523755 model_us=125 submit_us=975 glyphs=13 cached=9
+koga: config reload failed (keeping previous): /tmp/koga-config-reload.3vvt6k/koga.toml: font.size must be in 1..=512
+[koga-diag] frame elapsed_us=9012801 model_us=75 submit_us=480 glyphs=13 cached=9
+[koga-diag] frame elapsed_us=9013360 model_us=16 submit_us=499 glyphs=13 cached=9
+koga: screenshot saved to /tmp/koga-config-reload.3vvt6k/final.png

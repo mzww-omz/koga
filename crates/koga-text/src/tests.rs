@@ -310,3 +310,68 @@ fn specific_unknown_family_returns_none() {
     assert!(crate::fontconfig::resolve("monospace", false, false).is_some());
     assert!(crate::fontconfig::resolve("serif", true, true).is_some());
 }
+
+#[test]
+fn cache_epoch_changes_for_new_font_systems_and_size_changes() {
+    let mut first = FontSystem::new("monospace", &[], 16.0, 1.0);
+    let second = FontSystem::new("monospace", &[], 16.0, 1.0);
+    assert_ne!(first.cache_epoch(), second.cache_epoch());
+    let epoch = first.cache_epoch();
+    first.set_px_size(24.0);
+    assert_ne!(first.cache_epoch(), epoch);
+}
+
+#[test]
+fn unknown_specific_family_never_loads_a_generic_substitute() {
+    let mut fs = FontSystem::new("monospace", &[], 16.0, 1.0);
+    assert!(
+        fs.ensure_family_loaded("KogaNoSuchFamilyXYZ123", false, false)
+            .is_none(),
+        "a specific unknown family must not query generic fallbacks"
+    );
+}
+
+#[test]
+fn unavailable_primary_substitution_is_explicit() {
+    let mut fs = FontSystem::new("KogaNoSuchFamilyXYZ123", &[], 16.0, 1.0);
+    assert_eq!(fs.requested_family(), "KogaNoSuchFamilyXYZ123");
+    assert!(fs.primary_was_substituted());
+    assert_eq!(fs.primary_family(), "monospace");
+    assert!(fs.resolved_family().is_some());
+    let diagnostics = fs.diagnostics();
+    assert_eq!(diagnostics.requested_family, "KogaNoSuchFamilyXYZ123");
+    assert!(diagnostics.selected_face.is_some());
+    assert!(diagnostics
+        .lines()
+        .iter()
+        .any(|line| line.starts_with("effective size:")));
+}
+
+#[test]
+fn unavailable_primary_uses_configured_fallback_first() {
+    if !have_font() {
+        return;
+    }
+    let fallback = vec!["DejaVu Sans Mono".to_string()];
+    let fs = FontSystem::new("KogaNoSuchFamilyXYZ123", &fallback, 16.0, 1.0);
+    assert!(fs.primary_was_substituted());
+    assert_eq!(fs.primary_family(), "DejaVu Sans Mono");
+    assert_eq!(fs.resolved_family(), Some("DejaVu Sans Mono"));
+}
+
+#[test]
+fn diagnostics_report_unavailable_fallback_without_substitution() {
+    if !have_font() {
+        return;
+    }
+    let fallback = vec!["KogaNoSuchFamilyXYZ123".to_string()];
+    let mut fs = FontSystem::new("DejaVu Sans Mono", &fallback, 16.0, 1.0);
+    let diagnostics = fs.diagnostics();
+    assert!(!fs.primary_was_substituted());
+    assert_eq!(diagnostics.fallback_chain.len(), 1);
+    assert!(diagnostics.fallback_chain[0].resolved.is_none());
+    assert!(diagnostics
+        .lines()
+        .iter()
+        .any(|line| line.contains("KogaNoSuchFamilyXYZ123 => unavailable")));
+}

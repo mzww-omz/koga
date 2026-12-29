@@ -1,0 +1,21 @@
+[koga-diag] run: os=linux arch=x86_64
+[koga-diag] run: font="monospace" size=12 fallbacks=0
+[koga-diag] event loop created
+[koga-diag] GL renderer: Mesa / llvmpipe (LLVM 20.1.2, 256 bits)
+[koga-diag] GL version: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5
+[koga-diag] GL surface: 808x488
+[koga-diag] window: physical=808x488 scale=1
+[koga-diag] config: path=/dev/null source=file requested_size=12pt scale=1
+[koga-diag] font: requested family: "monospace"
+[koga-diag] font: resolved family: DejaVu Sans Mono
+[koga-diag] font: selected face: DejaVu Sans Mono (DejaVu Sans Mono, regular), /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+[koga-diag] font: fallback chain: none
+[koga-diag] font: effective size: 16.00px; cell 10x19px
+[koga-diag] font: px=16 cell=10x19 baseline=15 scale=1
+[koga-diag] resize window to fit 80x24 grid: 808x488 -> 808x464
+[koga-diag] pty: spawning cmd=Some(["/bin/sh", "-c", "sleep 30"]) cwd=None 80x24
+[koga-diag] pty: spawned ok (title="sh")
+[koga-diag] frame elapsed_us=9309 model_us=27 submit_us=7834 glyphs=0 cached=0
+[koga-diag] frame elapsed_us=2124907 model_us=27 submit_us=1954 glyphs=0 cached=0
+[koga-diag] frame elapsed_us=2125321 model_us=25 submit_us=358 glyphs=0 cached=0
+koga: screenshot saved to /tmp/koga-config-reload.3vvt6k/special-config.png

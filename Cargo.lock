@@ -726,6 +726,7 @@ dependencies = [
  "koga-gui",
  "koga-protocol",
  "koga-pty",
+ "koga-text",
  "libc",
 ]
 

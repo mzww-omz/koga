@@ -22,6 +22,23 @@ use koga_config::Config;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+enum EarlyAction {
+    CheckConfig,
+    PrintDefaultConfig,
+    Diagnostics,
+    Protocols(String),
+}
+
+fn load_config(path: &std::path::Path, explicit: bool) -> Result<(Config, &'static str), String> {
+    if explicit || path.exists() {
+        Config::load(path)
+            .map(|cfg| (cfg, "file"))
+            .map_err(|e| format!("configuration error: {e}"))
+    } else {
+        Ok((Config::default(), "defaults (file missing)"))
+    }
+}
+
 fn help() -> &'static str {
     "koga — just a terminal, anywhere.
 
@@ -68,6 +85,8 @@ fn main() -> ExitCode {
 fn real_main() -> Result<u8, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut config_path = Config::default_path();
+    let mut config_explicit = false;
+    let mut early_action = None;
     let mut working_dir: Option<std::path::PathBuf> = None;
     let mut command: Option<Vec<String>> = None;
     let mut headless = false;
@@ -98,6 +117,7 @@ fn real_main() -> Result<u8, String> {
                 i += 1;
                 config_path =
                     std::path::PathBuf::from(args.get(i).ok_or("--config requires a path")?);
+                config_explicit = true;
             }
             "--working-directory" => {
                 i += 1;
@@ -114,32 +134,19 @@ fn real_main() -> Result<u8, String> {
                 command = Some(rest);
                 break;
             }
-            "--check-config" => {
-                let cfg =
-                    Config::load(&config_path).map_err(|e| format!("configuration error: {e}"))?;
-                cfg.validate()
-                    .map_err(|e| format!("configuration error: {e}"))?;
-                println!("{}: OK", config_path.display());
-                return Ok(0);
-            }
-            "--print-default-config" => {
-                print!("{}", Config::default().to_toml_pretty());
-                return Ok(0);
-            }
-            "--diagnostics" => {
-                print_diagnostics(&config_path);
-                return Ok(0);
-            }
+            "--check-config" => early_action = Some(EarlyAction::CheckConfig),
+            "--print-default-config" => early_action = Some(EarlyAction::PrintDefaultConfig),
+            "--diagnostics" => early_action = Some(EarlyAction::Diagnostics),
             "--protocols" => {
                 i += 1;
-                match args.get(i).map(|s| s.as_str()) {
-                    Some("json") => println!("{}", koga_protocol::registry::to_json()),
-                    Some("md") | Some("markdown") => {
-                        println!("{}", koga_protocol::registry::to_markdown())
-                    }
-                    _ => return Err("--protocols requires json or md".to_string()),
+                let format = args
+                    .get(i)
+                    .ok_or("--protocols requires json or md")?
+                    .clone();
+                if !matches!(format.as_str(), "json" | "md" | "markdown") {
+                    return Err("--protocols requires json or md".to_string());
                 }
-                return Ok(0);
+                early_action = Some(EarlyAction::Protocols(format));
             }
             "--headless" => headless = true,
             "--cols" => {
@@ -204,14 +211,41 @@ fn real_main() -> Result<u8, String> {
         i += 1;
     }
 
-    let config =
-        Config::load_or_default(&config_path).map_err(|e| format!("configuration error: {e}"))?;
+    match early_action {
+        Some(EarlyAction::CheckConfig) => {
+            let (_, source) = load_config(&config_path, config_explicit)?;
+            println!("{}: OK ({source})", config_path.display());
+            return Ok(0);
+        }
+        Some(EarlyAction::PrintDefaultConfig) => {
+            print!("{}", Config::default().to_toml_pretty());
+            return Ok(0);
+        }
+        Some(EarlyAction::Diagnostics) => {
+            print_diagnostics(&config_path, config_explicit)?;
+            return Ok(0);
+        }
+        Some(EarlyAction::Protocols(format)) => {
+            match format.as_str() {
+                "json" => println!("{}", koga_protocol::registry::to_json()),
+                "md" | "markdown" => println!("{}", koga_protocol::registry::to_markdown()),
+                _ => unreachable!("format validated during argument parsing"),
+            }
+            return Ok(0);
+        }
+        None => {}
+    }
+
+    let (config, config_source) = load_config(&config_path, config_explicit)?;
+    #[cfg(not(feature = "gui"))]
+    let _ = &config_source;
 
     #[cfg(feature = "gui")]
     if !headless {
         let opts = koga_gui::GuiOptions {
             config: config.clone(),
             config_path: config_path.clone(),
+            config_source,
             command,
             cwd: working_dir,
             cols: cols_override.unwrap_or(config.window.columns),
@@ -251,19 +285,17 @@ fn real_main() -> Result<u8, String> {
     )
 }
 
-fn print_diagnostics(config_path: &std::path::Path) {
+fn print_diagnostics(config_path: &std::path::Path, config_explicit: bool) -> Result<(), String> {
+    let (cfg, config_source) = load_config(config_path, config_explicit)?;
+    #[cfg(not(feature = "gui"))]
+    let _ = &cfg;
     println!("koga diagnostics");
     println!("  version:           {VERSION}");
     println!("  os:                {}", std::env::consts::OS);
     println!("  arch:              {}", std::env::consts::ARCH);
     println!("  config path:       {}", config_path.display());
-    println!(
-        "  config status:     {}",
-        match Config::load_or_default(config_path) {
-            Ok(_) => "valid",
-            Err(_) => "INVALID",
-        }
-    );
+    println!("  config source:     {config_source}");
+    println!("  config status:     valid");
     #[cfg(target_os = "macos")]
     println!(
         "  renderer:          Metal (koga-render-metal; runtime-verified only on macOS hardware)"
@@ -274,10 +306,50 @@ fn print_diagnostics(config_path: &std::path::Path) {
     println!("  display backend:   winit + AppKit/CAMetalLayer");
     #[cfg(not(target_os = "macos"))]
     println!("  display backend:   winit (X11; Wayland not yet enabled)");
-    println!("  font backend:      fontdue + fontconfig discovery (koga-text)");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    println!("  font backend:      fontdue + fontconfig/fontdb discovery (koga-text)");
+    #[cfg(any(target_os = "macos", not(unix)))]
+    println!("  font backend:      fontdue + fontdb discovery (koga-text)");
     println!("  pty backend:       portable-pty (POSIX PTY / ConPTY)");
     println!("  parser:            vte 0.14 (bounded OSC buffer)");
     let (imp, part, not) = koga_protocol::registry::summary();
     println!("  protocols:         {imp} implemented, {part} partial, {not} not implemented");
     println!("  telemetry:         none (by design)");
+
+    #[cfg(feature = "gui")]
+    {
+        // No window exists for this CLI probe. Label the scale explicitly;
+        // the GUI reports its actual scale at startup and reload instead.
+        let scale = 1.0f64;
+        let px = cfg.font.size * scale as f32 * (96.0 / 72.0);
+        let mut fs = koga_text::FontSystem::new(
+            &cfg.font.family,
+            &cfg.font.fallback,
+            px,
+            cfg.font.line_height,
+        );
+        fs.set_ligatures(cfg.font.ligatures);
+        fs.set_letter_spacing(cfg.font.letter_spacing * scale as f32);
+        if fs.primary_was_substituted() {
+            eprintln!(
+                "koga: requested font family {:?} is unavailable; using {:?} (resolved {})",
+                fs.requested_family(),
+                fs.primary_family(),
+                fs.resolved_family().unwrap_or("unavailable")
+            );
+        } else if fs.resolved_family().is_none() {
+            eprintln!(
+                "koga: requested font family {:?} is unavailable; no font could be loaded",
+                fs.requested_family()
+            );
+        }
+        println!(
+            "  font probe:        {}pt at scale 1.0 (96 DPI; not a window measurement)",
+            cfg.font.size
+        );
+        for line in fs.diagnostics().lines() {
+            println!("  {line}");
+        }
+    }
+    Ok(())
 }

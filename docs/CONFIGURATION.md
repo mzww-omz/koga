@@ -5,8 +5,13 @@ All persistent settings live in a single TOML file. Default location:
 - `$XDG_CONFIG_HOME/koga/koga.toml`, or
 - `~/.config/koga/koga.toml`
 
-Override with `--config <PATH>`. Validate with `koga --check-config`.
-Print a complete default file with `koga --print-default-config`.
+An empty or relative `XDG_CONFIG_HOME` is ignored, as required by the XDG
+base-directory specification. If neither variable yields a path, koga uses
+`koga.toml` in the current directory. Override with `--config <PATH>`.
+An explicitly named file must exist and be valid; only an implicit missing
+default file uses in-memory defaults. koga does not create a config file
+automatically. Validate with `koga --check-config`. Print a complete default
+file with `koga --print-default-config`.
 
 Unknown keys are **errors** (not silently ignored), so typos are caught
 by `--check-config`. All fields are optional; an empty file is valid.
@@ -34,7 +39,7 @@ by `--check-config`. All fields are optional; an empty file is valid.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `family` | string | `"monospace"` | Primary font family. |
-| `size` | float | `12.0` | Font size in points, (0, 512]. |
+| `size` | float | `12.0` | Font size in points, 1.0–512.0; GUI zoom uses the same limits. |
 | `line_height` | float | `1.0` | Line height multiplier, 0.5–4.0. |
 | `letter_spacing` | float | `0.0` | Extra cell spacing in points. |
 | `fallback` | [string] | `[]` | Fallback font families, tried in order. |
@@ -128,15 +133,35 @@ reset by RIS or OSC 104/110/111/112.
 | `osc52` | `"deny"` \| `"write"` \| `"read-write"` | `"deny"` | OSC 52 clipboard policy. **Default deny**: a child process can neither read nor write your clipboard unless you opt in. |
 | `allow_hyperlinks` | bool | `true` | Permit OSC 8 hyperlinks (opening still requires a user gesture). |
 
+## Diagnostics
+
+`koga --diagnostics` prints the configuration path/source and a one-shot
+font probe: requested and resolved family, selected face and source,
+configured fallback chain, and effective pixel size/cell metrics. Its font
+probe uses scale 1.0 and is labeled accordingly. In the GUI, `KOGA_DIAG=1`
+emits the same details at startup and after each successful font reload,
+using the actual window scale. Detailed diagnostics are disabled by default
+and do not log per frame. An unavailable primary family always produces a
+one-time warning naming the configured fallback or explicit monospace
+substitute; unresolved fallback entries appear as `unavailable` in the
+diagnostic chain.
+
 ## Hot reload (GUI)
 
-In the GUI, the config file is watched (mtime polling, 500 ms). Saving
-the file re-applies colors, appearance, font, padding, cursor and
-background image **live**, without touching PTYs, terminal state,
-scrollback or selection. Font changes rebuild the font system and
-re-derive the grid. Invalid TOML is reported on stderr and the previous
-config stays active. `[shell]`, `[terminal]` env and security changes
-do not affect already-running sessions.
+When `[general].hot_reload` is true, the GUI watches the config file (mtime
+polling, 500 ms). Saving the file re-applies colors, appearance, font,
+padding, cursor and background image **live**, without respawning PTYs or
+replacing terminal sessions. Font changes rebuild the font system, invalidate
+GPU glyph uploads, and re-derive the grid; resulting metric changes may
+resize/reflow terminal grids and send `SIGWINCH`. Scrollback and selection
+are retained subject to that resize/reflow. Invalid TOML is reported on
+stderr and the previous config stays active.
+
+Disabling `hot_reload` takes effect on that reload. To re-enable it after
+any disable, edit the file and restart koga; reload events are ignored while
+the active setting is false. Shell program/args and terminal environment
+changes apply only to newly spawned tabs. OSC 52 policy is read from the
+active config and therefore changes live; review it after reloading.
 
 ## GUI keyboard shortcuts (defaults)
 

@@ -7,28 +7,16 @@ It aims to be small in size, broad in compatibility, and beautiful in
 every cell — a fast, lightweight terminal that stays out of the way of
 your shell, your tools, and your workflow.
 
-> **Current status: v0.1.0-alpha (Phase VII dev).** Differentially
-> verified against kitty/xterm: 360 tests, 47-fixture compatibility
-> corpus (44 PASS / 3 arbitrated known-diffs), 24-application driven
-> matrix (22 PASS / 2 PARTIAL), screenshot differentials with
-> cell-level semantic comparison — evidence in
-> [docs/verification/phase-vii](docs/verification/phase-vii).
-> macOS-specific behavior (Metal, Retina, JIS, IME) remains
-> PENDING-HARDWARE; see [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
->
-> **Previous status: v0.1.0-alpha.2+ (Phase III dev).** A working
-> graphical terminal: winit window, OpenGL renderer (Linux/Windows/BSD)
-> and Metal renderer (macOS), PTY integration, tabs, keyboard/mouse/IME
-> input, TOML config with hot reload, background images, color emoji
-> (CBDT/CBLC: Noto Color Emoji, Segoe UI Emoji), and inline images
-> (SIXEL, Kitty graphics, iTerm2) — 300 tests pass. Verified on
-> Linux x86_64 under Xvfb+llvmpipe (software rendering) with real X11
-> key events: shells, vim, less, tmux, git all run and render
-> correctly. The Metal path is type-checked for both macOS targets but
-> **not yet run on Mac hardware**. See
-> [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md) for the honest
-> per-platform verification matrix and
-> [docs/LIMITATIONS.md](docs/LIMITATIONS.md) for the gap list.
+> **Current status: v0.1.0-alpha (Phase IX dev).** Linux differential
+> evidence includes a 47-fixture compatibility corpus, a 24-application
+> driven matrix, and cell-level screenshot comparisons against
+> kitty/xterm ([Phase VII evidence](docs/verification/phase-vii)).
+> Native Metal rendering and subsequent macOS input/resize fixes through
+> `51d6aa2` are user-confirmed on Apple Silicon; new Phase IX changes
+> still require the separate Mac checklist in
+> [docs/MACOS.md](docs/MACOS.md). See
+> [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md) for verification
+> levels and [docs/LIMITATIONS.md](docs/LIMITATIONS.md) for open gaps.
 
 ## What works today
 
@@ -69,21 +57,24 @@ cargo build --release
 ./target/release/koga                    # GUI: window + your shell
 ./target/release/koga --headless -e /bin/sh -c 'echo hello from koga'
 ./target/release/koga --diagnostics
-cargo test --workspace          # 254 tests
+cargo test --workspace
 cargo run --release -p koga-bench -- --json benchmarks/results.json
 ```
 
 GUI keys: `Ctrl+Shift+T` new tab · `Ctrl+Shift+W` close tab ·
 `Ctrl+Tab` next tab · `Ctrl+Shift+PageUp/PageDown` reorder ·
-`Ctrl+Shift+C/V` copy/paste · `Ctrl+Shift +/-` font size.
-Edit `~/.config/koga/config.toml` while running — changes apply live
-(hot reload) without touching your shell sessions.
+`Ctrl+Shift+C/V` copy/paste · `Ctrl+Shift+F` search ·
+`Ctrl+Shift +/-` font size · `Ctrl+Shift+Space` reset the configured size.
+Edit `~/.config/koga/koga.toml` while running — enabled changes apply live
+without respawning shell sessions. An explicit `--config <PATH>` must name
+an existing valid file; a missing implicit default file uses defaults.
 
 Headless GUI verification on a machine without a display:
 
 ```sh
 scripts/smoke-gui.sh        # Xvfb + llvmpipe: window, GL, shell, pixels
 scripts/smoke-tabs.sh       # tabs driven by real X11 key events
+scripts/smoke-config-reload.sh  # live fonts, GPU invalidation, shell preservation
 scripts/validate-apps.sh    # vim, less, tmux, git, shells on the GUI
 ```
 

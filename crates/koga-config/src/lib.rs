@@ -9,6 +9,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub const MIN_FONT_SIZE: f32 = 1.0;
+pub const MAX_FONT_SIZE: f32 = 512.0;
+
 /// Full koga configuration. Every field has a default; a minimal config
 /// file (even an empty one) is valid.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -344,16 +347,31 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| ConfigError(format!("cannot read {}: {e}", path.display())))?;
-        Config::from_toml(&text)
+        Config::from_toml(&text).map_err(|e| ConfigError(format!("{}: {}", path.display(), e.0)))
     }
 
     /// Default config file path: $XDG_CONFIG_HOME/koga/koga.toml or
-    /// ~/.config/koga/koga.toml.
+    /// ~/.config/koga/koga.toml. As required by the XDG base-directory
+    /// specification, an empty or relative XDG_CONFIG_HOME is ignored.
     pub fn default_path() -> PathBuf {
-        if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
-            return PathBuf::from(dir).join("koga").join("koga.toml");
+        Self::default_path_from(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+    }
+
+    fn default_path_from(
+        xdg_config_home: Option<&std::ffi::OsStr>,
+        home: Option<&std::ffi::OsStr>,
+    ) -> PathBuf {
+        if let Some(dir) = xdg_config_home
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+        {
+            return dir.join("koga").join("koga.toml");
         }
-        if let Some(home) = std::env::var_os("HOME") {
+        if let Some(home) = home.filter(|home| !home.is_empty()) {
             return PathBuf::from(home)
                 .join(".config")
                 .join("koga")
@@ -384,8 +402,29 @@ impl Config {
                 "window.opacity must be in 0.0..=1.0".to_string(),
             ));
         }
-        if self.font.size <= 0.0 || self.font.size > 512.0 {
-            return Err(ConfigError("font.size must be in (0, 512]".to_string()));
+        if self.font.family.trim().is_empty() {
+            return Err(ConfigError("font.family must not be empty".to_string()));
+        }
+        if self
+            .font
+            .fallback
+            .iter()
+            .any(|family| family.trim().is_empty())
+        {
+            return Err(ConfigError(
+                "font.fallback entries must not be empty".to_string(),
+            ));
+        }
+        if !self.font.size.is_finite() || !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font.size)
+        {
+            return Err(ConfigError(format!(
+                "font.size must be in {MIN_FONT_SIZE}..={MAX_FONT_SIZE}"
+            )));
+        }
+        if !self.font.letter_spacing.is_finite() {
+            return Err(ConfigError(
+                "font.letter_spacing must be finite".to_string(),
+            ));
         }
         if !(0.5..=4.0).contains(&self.font.line_height) {
             return Err(ConfigError(
@@ -397,9 +436,9 @@ impl Config {
                 "background.opacity must be in 0.0..=1.0".to_string(),
             ));
         }
-        if self.background.blur_radius < 0.0 {
+        if !self.background.blur_radius.is_finite() || self.background.blur_radius < 0.0 {
             return Err(ConfigError(
-                "background.blur_radius must be >= 0".to_string(),
+                "background.blur_radius must be finite and >= 0".to_string(),
             ));
         }
         if self.cursor.blink_interval_ms == 0 {
@@ -421,6 +460,8 @@ impl Config {
             ("foreground", &self.colors.foreground),
             ("background", &self.colors.background),
             ("cursor", &self.colors.cursor),
+            ("selection_background", &self.colors.selection_background),
+            ("selection_foreground", &self.colors.selection_foreground),
         ] {
             parse_hex_color(c).ok_or_else(|| {
                 ConfigError(format!("colors.{name} is not a #rrggbb color: {c:?}"))
@@ -488,7 +529,13 @@ mod tests {
     fn invalid_values_are_rejected() {
         assert!(Config::from_toml("[window]\nopacity = 2.0\n").is_err());
         assert!(Config::from_toml("[font]\nsize = -1.0\n").is_err());
+        assert!(Config::from_toml("[font]\nsize = 0.5\n").is_err());
+        assert!(Config::from_toml("[font]\nsize = nan\n").is_err());
+        assert!(Config::from_toml("[font]\nfamily = \"\"\n").is_err());
+        assert!(Config::from_toml("[font]\nletter_spacing = nan\n").is_err());
+        assert!(Config::from_toml("[background]\nblur_radius = nan\n").is_err());
         assert!(Config::from_toml("[colors]\nforeground = \"red\"\n").is_err());
+        assert!(Config::from_toml("[colors]\nselection_background = \"not-a-color\"\n").is_err());
         assert!(Config::from_toml("[scrolling]\nhistory = 99999999\n").is_err());
     }
 
@@ -506,6 +553,36 @@ mod tests {
         assert_eq!(cfg.security.osc52, Osc52Policy::Deny);
         let cfg = Config::from_toml("[security]\nosc52 = \"write\"\n").unwrap();
         assert_eq!(cfg.security.osc52, Osc52Policy::Write);
+    }
+
+    #[test]
+    fn default_path_honors_xdg_and_home() {
+        assert_eq!(
+            Config::default_path_from(Some(std::ffi::OsStr::new("/tmp/koga-xdg")), None),
+            PathBuf::from("/tmp/koga-xdg/koga/koga.toml")
+        );
+        assert_eq!(
+            Config::default_path_from(None, Some(std::ffi::OsStr::new("/home/koga"))),
+            PathBuf::from("/home/koga/.config/koga/koga.toml")
+        );
+        assert_eq!(
+            Config::default_path_from(None, None),
+            PathBuf::from("koga.toml")
+        );
+    }
+
+    #[test]
+    fn default_path_ignores_invalid_xdg_values() {
+        for invalid in ["", "relative/config"] {
+            assert_eq!(
+                Config::default_path_from(
+                    Some(std::ffi::OsStr::new(invalid)),
+                    Some(std::ffi::OsStr::new("/home/koga")),
+                ),
+                PathBuf::from("/home/koga/.config/koga/koga.toml"),
+                "XDG_CONFIG_HOME={invalid:?} must be ignored"
+            );
+        }
     }
 
     #[test]

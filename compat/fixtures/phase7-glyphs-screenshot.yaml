@@ -1,0 +1,8 @@
+origin: synthetic
+application: null
+subsystem: rendering
+spec: "Phase VII glyph rendering"
+capabilities: [unicode, rendering, sgr]
+expected: "Braille, box drawing, block elements, Powerline render correctly"
+pin: "24x80"
+verification: pending

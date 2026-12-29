@@ -280,9 +280,12 @@ produced false PASS/FAIL results:
   aarch64-apple-darwin`); not run on macOS hardware. Metal renderer
   pixel output has no readback path. See `scripts/phase7/macos-handoff.sh`
   for the user-run verification script.
-- **G6. Symbols for Legacy Computing (U+1FB00–U+1FBFF)** — not
-  procedurally rendered; fall back to font rendering. Lower priority
-  (rarely used by mainstream TUI apps).
+- **G6. Symbols for Legacy Computing (U+1FB00–U+1FBFF)** — sextant
+  block mosaics (U+1FB00–U+1FB3B, 60 chars) are now procedurally
+  rendered (commit `a5b128d`). Remaining Legacy Computing characters
+  (diagonal blocks U+1FB3C–U+1FBFF, vertical/horizontal line
+  segments) fall back to font rendering. Lower priority (rarely used
+  by mainstream TUI apps).
 
 ---
 

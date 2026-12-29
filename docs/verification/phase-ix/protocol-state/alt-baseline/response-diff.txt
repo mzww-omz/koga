@@ -1,0 +1,9 @@
+query | kitty | koga | class
+primary-position | 1b5b323b3352 | 1b5b323b3352 | identical
+alt-enter | 1b5b313b3152 | 1b5b313b3152 | identical
+alt-position | 1b5b343b3552 | 1b5b343b3552 | identical
+alt-content | <none> | <none> | identical
+redundant-enter | 1b5b343b3652 | 1b5b343b3652 | identical
+alt-exit | 1b5b323b3352 | 1b5b343b3652 | DIFFERS
+primary-moved | 1b5b373b3852 | 1b5b373b3852 | identical
+redundant-exit | 1b5b373b3852 | 1b5b343b3652 | DIFFERS

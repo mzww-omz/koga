@@ -59,7 +59,8 @@ pub struct Modes {
     pub num_lock: bool,
     /// DECTCEM (25): cursor visible.
     pub cursor_visible: bool,
-    /// DECLRMM (69): left/right margin mode.
+    /// Legacy state-dump field; DECLRMM margins are unsupported and mode 69
+    /// is never set or reported as recognized.
     pub lr_margin: bool,
     /// DECEC (87): erase control (DECSED/DECSEL semantics).
     pub erase_control: bool,
@@ -70,10 +71,12 @@ pub struct Modes {
     /// 1004: focus event reporting.
     pub focus_reporting: bool,
     /// 1006 is mouse_encoding Sgr; 1015 urxvt; 1005 utf8.
-    /// 1047/1048/1049: alternate screen variants.
+    /// 1047: alternate screen buffer.
     pub alt_screen: bool,
     /// 1048: save/restore cursor only.
     pub save_cursor_only: bool,
+    /// 1049: save cursor and alternate screen; independent of 1047's grid use.
+    pub mode_1049: bool,
     /// 2026: synchronized output (BSU/ESU).
     pub synchronized_output: bool,
     /// 2027: application escape mode (accepted, unused).
@@ -105,6 +108,7 @@ impl Default for Modes {
             focus_reporting: false,
             alt_screen: false,
             save_cursor_only: false,
+            mode_1049: false,
             synchronized_output: false,
             application_escape: false,
             bracketed_paste: false,
@@ -130,10 +134,12 @@ impl Modes {
             25 => self.cursor_visible,
             66 => self.keypad_application,
             67 => self.num_lock,
-            69 => self.lr_margin,
+            69 => return None, // DECLRMM/DECSLRM margins unsupported
             87 => self.erase_control,
             1004 => self.focus_reporting,
-            1047..=1049 => self.alt_screen,
+            1047 => self.alt_screen,
+            1048 => self.save_cursor_only,
+            1049 => self.mode_1049,
             2004 => self.bracketed_paste,
             2026 => self.synchronized_output,
             1000 => self.mouse_mode == MouseMode::Normal,
@@ -169,11 +175,12 @@ impl Modes {
             25 => self.cursor_visible = value,
             66 => self.keypad_application = value,
             67 => self.num_lock = value,
-            69 => self.lr_margin = value,
+            69 => return false, // DECLRMM/DECSLRM margins unsupported
             87 => self.erase_control = value,
             1004 => self.focus_reporting = value,
-            1047 | 1049 => self.alt_screen = value,
+            1047 => self.alt_screen = value,
             1048 => self.save_cursor_only = value,
+            1049 => self.mode_1049 = value,
             2004 => self.bracketed_paste = value,
             2026 => self.synchronized_output = value,
             1000 => {
@@ -278,6 +285,14 @@ mod tests {
         assert!(m.set_dec(6, true));
         assert_eq!(m.get_dec(6), Some(true));
         assert_eq!(m.get_dec(7), Some(true)); // DECAWM default set
+        assert!(m.set_dec(1047, true));
+        assert_eq!(m.get_dec(1047), Some(true));
+        assert_eq!(m.get_dec(1048), Some(false));
+        assert_eq!(m.get_dec(1049), Some(false));
+        assert!(m.set_dec(1048, true));
+        assert!(m.set_dec(1049, true));
+        assert_eq!(m.get_dec(1048), Some(true));
+        assert_eq!(m.get_dec(1049), Some(true));
         assert_eq!(m.get_dec(9999), None);
         assert!(!m.set_dec(9999, true));
     }
@@ -306,9 +321,13 @@ mod tests {
 
     #[test]
     fn unimplemented_mode_not_reported_as_supported() {
-        let m = Modes::default();
-        // 1001 (highlight mouse tracking) is not implemented: DECRQM must
-        // not claim support.
+        let mut m = Modes::default();
+        // Highlight mouse tracking and left/right margins are not implemented:
+        // DECRQM must not claim support, and setting them must not change that.
         assert_eq!(m.get_dec(1001), None);
+        assert_eq!(m.get_dec(69), None);
+        assert!(!m.set_dec(69, true));
+        assert_eq!(m.get_dec(69), None);
+        assert!(!m.lr_margin);
     }
 }

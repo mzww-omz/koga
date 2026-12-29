@@ -212,6 +212,16 @@ mod tests {
     }
 
     #[test]
+    fn decdsr_cursor_position() {
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1b[5;10H\x1b[?6n");
+        assert_eq!(t.take_response(), b"\x1b[?5;10R");
+        feed_str(&mut p, &mut t, "\x1b[5;20r\x1b[?6h\x1b[3;4H\x1b[6n\x1b[?6n");
+        assert_eq!(t.take_response(), b"\x1b[3;4R\x1b[?3;4R");
+    }
+
+    #[test]
     fn dec_private_modes() {
         let mut p = Processor::new();
         let mut t = Terminal::new(80, 24, 100);
@@ -222,6 +232,22 @@ mod tests {
         // DECRQM query.
         feed_str(&mut p, &mut t, "\x1b[?6$p");
         assert_eq!(t.take_response(), b"\x1b[?6;2$y");
+
+        feed_str(&mut p, &mut t, "\x1b[?1047h\x1b[?1048$p\x1b[?1049$p");
+        assert_eq!(t.take_response(), b"\x1b[?1048;2$y\x1b[?1049;2$y");
+        feed_str(&mut p, &mut t, "\x1b[?1048h\x1b[?1048$p");
+        assert_eq!(t.take_response(), b"\x1b[?1048;1$y");
+        feed_str(&mut p, &mut t, "\x1b[?1049h\x1b[?1049$p");
+        assert_eq!(t.take_response(), b"\x1b[?1049;1$y");
+    }
+
+    #[test]
+    fn declrmm_is_not_advertised_as_recognized() {
+        let mut p = Processor::new();
+        let mut t = Terminal::new(80, 24, 100);
+        feed_str(&mut p, &mut t, "\x1b[?69h\x1b[?69$p");
+        assert_eq!(t.take_response(), b"\x1b[?69;0$y");
+        assert!(!t.modes.lr_margin);
     }
 
     #[test]

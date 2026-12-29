@@ -563,6 +563,29 @@ fn dsr_cursor_position_report() {
 }
 
 #[test]
+fn decdsr_cursor_position_report_preserves_private_marker() {
+    let mut t = term(10, 5);
+    t.goto(2, 3);
+    t.send_decdsr(6);
+    assert_eq!(t.take_response(), b"\x1b[?3;4R");
+    t.send_decdsr(5);
+    assert!(t.take_response().is_empty(), "private mode 5 is undefined");
+}
+
+#[test]
+fn dsr_origin_mode_reports_region_relative_position() {
+    let mut t = term(80, 24);
+    t.set_scroll_region(4, 19);
+    t.set_mode_dec(6, true);
+    t.goto(2, 3);
+    assert_eq!(t.cursor().point, Point::new(Line(6), 3));
+    t.send_dsr(6);
+    assert_eq!(t.take_response(), b"\x1b[3;4R");
+    t.send_decdsr(6);
+    assert_eq!(t.take_response(), b"\x1b[?3;4R");
+}
+
+#[test]
 fn da1_advertises_only_implemented_features() {
     let mut t = term(10, 5);
     t.send_da1();
@@ -802,6 +825,61 @@ fn alt_1049_restores_cursor_on_exit() {
     t.set_mode_dec(1049, false);
     assert_eq!(t.cursor().point.col, 2, "1049 exit restores saved cursor");
     assert_eq!(row_text(&t, 0), "P1", "primary content intact");
+}
+
+#[test]
+fn alt_1049_redundant_transitions_preserve_cursor_and_content() {
+    let mut t = term(80, 24);
+    type_str(&mut t, "P1");
+    t.goto(1, 2);
+    t.set_mode_dec(1049, true);
+    type_str(&mut t, "ALT");
+    t.goto(3, 4);
+
+    t.set_mode_dec(1049, true);
+    assert_eq!(t.cursor().point, Point::new(Line(3), 4));
+    assert_eq!(row_text(&t, 0), "ALT", "redundant enter must not clear");
+
+    t.set_mode_dec(1049, false);
+    assert_eq!(
+        t.cursor().point,
+        Point::new(Line(1), 2),
+        "redundant enter must not overwrite the primary saved cursor"
+    );
+    assert_eq!(row_text(&t, 0), "P1");
+
+    t.goto(6, 7);
+    t.set_mode_dec(1049, false);
+    assert_eq!(
+        t.cursor().point,
+        Point::new(Line(6), 7),
+        "redundant exit must not restore a stale cursor"
+    );
+}
+
+#[test]
+fn alt_1049_enter_after_1047_carries_then_exit_homes() {
+    let mut t = term(80, 24);
+    t.set_mode_dec(1047, true);
+    type_str(&mut t, "ALT");
+    t.goto(3, 4);
+    t.set_mode_dec(1049, true);
+    assert_eq!(
+        t.cursor().point,
+        Point::new(Line(3), 4),
+        "cross-mode enter carries the cursor in both kitty and xterm"
+    );
+    assert_eq!(
+        row_text(&t, 0),
+        "",
+        "a genuine 1049 enter still clears an already-active alternate grid"
+    );
+    t.set_mode_dec(1049, false);
+    assert_eq!(
+        t.cursor().point,
+        Point::default(),
+        "cross-mode exit homes when this 1049 enter saved no primary cursor"
+    );
 }
 
 #[test]

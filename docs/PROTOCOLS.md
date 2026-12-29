@@ -52,7 +52,8 @@
 | SM | `CSI n h` | CSI | implemented | ECMA-48 | 1 | — |
 | RM | `CSI n l` | CSI | implemented | ECMA-48 | 1 | — |
 | SGR | `CSI n m` | CSI | implemented | ECMA-48/ITU T.416 | 3 | — |
-| DSR | `CSI n n` | CSI | implemented | ECMA-48 | 1 | — |
+| DSR | `CSI n n` | CSI | implemented | ECMA-48 | 3 | — |
+| DECXCPR | `CSI ? 6 n → CSI ? r ; c R` | CSI | implemented | VT510/xterm | 5 | Origin-relative like xterm; emits kitty's two-parameter form while xterm appends a page parameter |
 | DECSTBM | `CSI t ; b r` | CSI | implemented | VT510 | 1 | — |
 | ICH | `CSI n @` | CSI | implemented | ECMA-48 | 1 | — |
 | DECSCUSR | `CSI n SP q` | CSI | implemented | VT520/xterm | 1 | — |
@@ -73,7 +74,7 @@
 | DECSEL | `CSI ? n K` | CSI | implemented | VT520 | 1 | — |
 | ALT-1047 | `CSI ? 1047 h/l` | CSI | implemented | xterm | 1 | — |
 | ALT-1048 | `CSI ? 1048 h/l` | CSI | implemented | xterm | 1 | — |
-| ALT-1049 | `CSI ? 1049 h/l` | CSI | implemented | xterm | 2 | — |
+| ALT-1049 | `CSI ? 1049 h/l` | CSI | implemented | xterm | 6 | Normal enter homes in koga/kitty but carries in xterm; cross-mode 1047→1049 enter clears and carries, and exit homes when no primary cursor was saved |
 | BRACKETED-PASTE | `CSI ? 2004 h/l` | CSI | implemented | xterm | 1 | Mode tracked; paste framing is app-layer |
 | FOCUS-REPORTING | `CSI ? 1004 h/l` | CSI | implemented | xterm | 1 | Mode tracked; events are app-layer |
 | MOUSE-X10 | `CSI ? 9 h/l` | CSI | implemented | xterm | 2 | Back/forward/other buttons are not reported |
@@ -84,7 +85,7 @@
 | MOUSE-URXVT | `CSI ? 1015 h/l` | CSI | implemented | rxvt | 2 | Back/forward/other buttons are not reported |
 | MOUSE-SGR-PIXELS | `CSI ? 1016 h/l` | CSI | partial | xterm | 1 | GUI supplies cell coordinates, not physical pixels; back/forward/other buttons unsupported |
 | SYNC-OUTPUT | `CSI ? 2026 h/l` | CSI | partial | xterm | 1 | Mode tracked; frame coalescing is renderer-layer |
-| DECRQM | `CSI ? n $ p` | CSI | implemented | VT510 | 2 | — |
+| DECRQM | `CSI ? n $ p` | CSI | implemented | VT510 | 3 | — |
 | DECRPM | `CSI ? n ; v $ y` | CSI | implemented | VT510 | 1 | — |
 | OSC-0/1/2 | `OSC 0/1/2 ; s ST` | OSC | implemented | xterm | 1 | — |
 | OSC-4 | `OSC 4 ; i ; spec ST` | OSC | implemented | xterm | 1 | — |

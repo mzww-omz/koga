@@ -88,6 +88,7 @@ pub struct Terminal {
     cursor: Cursor,
     saved_cursor: Option<SavedCursor>,
     saved_cursor_alt: Option<SavedCursor>,
+    saved_cursor_1049: Option<SavedCursor>,
     pub modes: Modes,
     pub tabs: TabStops,
     pub charsets: Charsets,
@@ -142,6 +143,7 @@ impl Terminal {
             cursor: Cursor::default(),
             saved_cursor: None,
             saved_cursor_alt: None,
+            saved_cursor_1049: None,
             modes: Modes::default(),
             tabs: TabStops::new(cols),
             charsets: Charsets::default(),
@@ -1075,19 +1077,45 @@ impl Terminal {
         // Handle modes with side effects first.
         match mode {
             1049 => {
-                // Save cursor + switch to a cleared alternate screen on
-                // enter; restore the saved cursor on exit. Entering homes
-                // the cursor (kitty behavior; xterm preserves it — the
-                // difference is masked by the exit restore for
-                // well-behaved apps and recorded as a known reference
-                // difference).
+                // A repeated 1049 set/reset is a true no-op. Track the mode
+                // independently because 1047 can share the alternate grid.
+                if self.modes.mode_1049 == value {
+                    return true;
+                }
                 if value {
-                    self.save_cursor_primary();
-                    self.switch_grid(GridKind::Alternate, true, GridCursor::Home);
+                    match self.active {
+                        GridKind::Primary => {
+                            // Kitty homes on a normal 1049 enter; xterm carries
+                            // the cursor (a recorded reference difference).
+                            self.saved_cursor_1049 = Some(SavedCursor {
+                                cursor: self.cursor,
+                                charsets: self.charsets,
+                                origin: self.modes.origin,
+                                pending_wrap: self.pending_wrap,
+                            });
+                            self.switch_grid(GridKind::Alternate, true, GridCursor::Home);
+                        }
+                        GridKind::Alternate => {
+                            // Both kitty and xterm clear but carry the cursor
+                            // when 1049 is set over an existing 1047 grid.
+                            // There is no primary cursor saved by this enter,
+                            // so the corresponding exit homes the cursor.
+                            self.saved_cursor_1049 = None;
+                            self.grid_mut().clear_screen();
+                        }
+                    }
                 } else {
                     self.switch_grid(GridKind::Primary, false, GridCursor::Carry);
-                    self.restore_cursor_primary();
+                    if let Some(saved) = self.saved_cursor_1049.take() {
+                        self.restore_saved_cursor(saved);
+                    } else {
+                        self.cursor.point = Point::default();
+                        self.pending_wrap = false;
+                        self.clamp_cursor();
+                        self.damage.cursor = true;
+                    }
                 }
+                self.modes.mode_1049 = value;
                 self.modes.alt_screen = value;
                 self.damage_all();
                 return true;
@@ -1113,6 +1141,7 @@ impl Terminal {
                 } else {
                     self.restore_cursor_primary();
                 }
+                self.modes.save_cursor_only = value;
                 return true;
             }
             3 => {
@@ -1156,14 +1185,18 @@ impl Terminal {
         });
     }
 
+    fn restore_saved_cursor(&mut self, saved: SavedCursor) {
+        self.cursor = saved.cursor;
+        self.charsets = saved.charsets;
+        self.modes.origin = saved.origin;
+        self.pending_wrap = saved.pending_wrap;
+        self.clamp_cursor();
+        self.damage.cursor = true;
+    }
+
     fn restore_cursor_primary(&mut self) {
         if let Some(saved) = self.saved_cursor {
-            self.cursor = saved.cursor;
-            self.charsets = saved.charsets;
-            self.modes.origin = saved.origin;
-            self.pending_wrap = saved.pending_wrap;
-            self.clamp_cursor();
-            self.damage.cursor = true;
+            self.restore_saved_cursor(saved);
         }
     }
 
@@ -1405,6 +1438,7 @@ impl Terminal {
         self.cursor = Cursor::default();
         self.saved_cursor = None;
         self.saved_cursor_alt = None;
+        self.saved_cursor_1049 = None;
         self.modes = Modes::default();
         self.tabs.reset();
         self.charsets = Charsets::default();
@@ -1517,12 +1551,32 @@ impl Terminal {
 
     /// DSR: device status report. mode 5 = OK, 6 = cursor position.
     pub fn send_dsr(&mut self, mode: usize) {
+        self.send_dsr_impl(mode, false);
+    }
+
+    /// DECDSR: private device status report. Only mode 6 (DECXCPR) is defined.
+    pub fn send_decdsr(&mut self, mode: usize) {
+        self.send_dsr_impl(mode, true);
+    }
+
+    fn send_dsr_impl(&mut self, mode: usize, private: bool) {
         match mode {
-            5 => self.queue_response(b"\x1b[0n"),
+            5 if !private => self.queue_response(b"\x1b[0n"),
             6 => {
-                let line = self.cursor.point.line.0 + 1;
+                let line = if self.modes.origin {
+                    self.cursor
+                        .point
+                        .line
+                        .0
+                        .saturating_sub(self.scroll_region().start.0)
+                        .max(0)
+                        + 1
+                } else {
+                    self.cursor.point.line.0 + 1
+                };
                 let col = self.cursor.point.col + 1;
-                let resp = format!("\x1b[{line};{col}R");
+                let marker = if private { "?" } else { "" };
+                let resp = format!("\x1b[{marker}{line};{col}R");
                 self.queue_response(resp.as_bytes());
             }
             _ => {}

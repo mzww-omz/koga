@@ -1,0 +1,5 @@
+PASS with 2 arbitrated reference differences:
+- origin-home, private-origin-home, region, and reset are identical.
+- origin-cup and private-origin-cup differ because kitty moves/reports row 1
+  while xterm and koga use origin-relative row 3. Koga follows xterm/DECOM
+  addressing; this is not a DSR formatting failure.

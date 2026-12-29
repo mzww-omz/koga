@@ -1,0 +1,7 @@
+query | kitty | koga | class
+region | 1b5b313b3152 | 1b5b313b3152 | identical
+origin-home | 1b5b313b3152 | 1b5b313b3152 | identical
+private-origin-home | 1b5b3f313b3152 | 1b5b3f313b3152 | identical
+origin-cup | 1b5b313b3452 | 1b5b333b3452 | DIFFERS
+private-origin-cup | 1b5b3f313b3452 | 1b5b3f333b3452 | DIFFERS
+reset | 1b5b313b3152 | 1b5b313b3152 | identical

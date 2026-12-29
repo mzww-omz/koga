@@ -1,0 +1,6 @@
+region 1b5b313b3152
+origin-home 1b5b313b3152
+private-origin-home 1b5b3f313b313b3152
+origin-cup 1b5b333b3452
+private-origin-cup 1b5b3f333b343b3152
+reset 1b5b313b3152

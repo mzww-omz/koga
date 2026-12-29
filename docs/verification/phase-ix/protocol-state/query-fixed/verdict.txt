@@ -1,0 +1,1 @@
+PARTIAL (11 queries differ — classify each: intentional vs defect)

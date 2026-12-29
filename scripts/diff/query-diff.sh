@@ -15,10 +15,11 @@ source "$HERE/lib.sh"
 
 NAME="$1"
 OUT="${2:-$DIFF_EVIDENCE/runs/$NAME}"
+PROBE="${PROBE:-$HERE/probe.py}"
 mkdir -p "$OUT"
 
 # --- kitty -----------------------------------------------------------------
-diff_kitty_start sh -c "stty raw -echo; python3 '$HERE/probe.py' '$OUT/kitty.responses.txt'; sleep 30" \
+diff_kitty_start sh -c "stty raw -echo; python3 '$PROBE' '$OUT/kitty.responses.txt'; sleep 30" \
     || { echo "BLOCKED: kitty did not start" | tee "$OUT/verdict.txt"; exit 2; }
 for i in $(seq 1 60); do [ -s "$OUT/kitty.responses.txt" ] && break; sleep 0.5; done
 diff_kitty_stop
@@ -33,7 +34,7 @@ read -r ROWS COLS <"$OUT/kitty.size"
 diff_kitty_stop
 
 diff_koga_headless "$COLS" "$ROWS" "$OUT/koga.screen.txt" "" \
-    sh -c "stty raw -echo; python3 '$HERE/probe.py' '$OUT/koga.responses.txt'; sleep 0.5"
+    sh -c "stty raw -echo; python3 '$PROBE' '$OUT/koga.responses.txt'; sleep 0.5"
 [ -s "$OUT/koga.responses.txt" ] || { echo "BLOCKED: no koga responses" | tee "$OUT/verdict.txt"; exit 2; }
 
 # --- Compare -----------------------------------------------------------------

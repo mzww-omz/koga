@@ -424,9 +424,9 @@ impl<'a, 'b> Performer<'a, 'b> {
             }
             (b'?', [], 'c') => self.term.send_da1(),
             (b'?', [], 'n') => {
-                // DECDSR
+                // DECDSR; its cursor report retains the private `?` marker.
                 if let Some(mode) = Self::param(params, 0) {
-                    self.term.send_dsr(mode as usize);
+                    self.term.send_decdsr(mode as usize);
                 }
             }
             (b'?', [], 'J') => {

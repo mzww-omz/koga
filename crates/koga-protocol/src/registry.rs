@@ -573,7 +573,27 @@ pub static REGISTRY: &[Entry] = &[
         "ECMA-48",
         "Device status report (5=OK, 6=cursor position)",
         Implemented,
-        &["terminal::tests::dsr_cursor_position_report"]
+        &[
+            "terminal::tests::dsr_cursor_position_report",
+            "terminal::tests::dsr_origin_mode_reports_region_relative_position",
+            "scripts/diff/dsr_origin_probe.py"
+        ]
+    ),
+    entry!(
+        "DECXCPR",
+        "CSI ? 6 n → CSI ? r ; c R",
+        Csi,
+        "VT510/xterm",
+        "DEC private cursor position report",
+        Implemented,
+        &[
+            "lib::tests::decdsr_cursor_position",
+            "terminal::tests::decdsr_cursor_position_report_preserves_private_marker",
+            "terminal::tests::dsr_origin_mode_reports_region_relative_position",
+            "scripts/diff/query-diff.sh",
+            "scripts/diff/dsr_origin_probe.py"
+        ],
+        "Origin-relative like xterm; emits kitty's two-parameter form while xterm appends a page parameter"
     ),
     entry!(
         "DECSTBM",
@@ -751,9 +771,9 @@ pub static REGISTRY: &[Entry] = &[
         "CSI ? 1047 h/l",
         Csi,
         "xterm",
-        "Alternate screen (clear on exit)",
+        "Alternate screen buffer switch",
         Implemented,
-        &["terminal::tests::alt_screen_switch_preserves_primary"]
+        &["terminal::tests::alt_1047_exit_carries_cursor_and_preserves_content"]
     ),
     entry!(
         "ALT-1048",
@@ -773,8 +793,13 @@ pub static REGISTRY: &[Entry] = &[
         Implemented,
         &[
             "terminal::tests::alt_screen_switch_preserves_primary",
-            "terminal::tests::alt_screen_has_no_scrollback"
-        ]
+            "terminal::tests::alt_screen_has_no_scrollback",
+            "terminal::tests::alt_1049_redundant_transitions_preserve_cursor_and_content",
+            "terminal::tests::alt_1049_enter_after_1047_carries_then_exit_homes",
+            "scripts/diff/alt_probe.py",
+            "scripts/diff/alt_cross_probe.py"
+        ],
+        "Normal enter homes in koga/kitty but carries in xterm; cross-mode 1047→1049 enter clears and carries, and exit homes when no primary cursor was saved"
     ),
     entry!(
         "BRACKETED-PASTE",
@@ -892,7 +917,8 @@ pub static REGISTRY: &[Entry] = &[
         Implemented,
         &[
             "terminal::tests::decrqm_reports_unknown_modes_as_unrecognized",
-            "lib::tests::dec_private_modes"
+            "lib::tests::dec_private_modes",
+            "lib::tests::declrmm_is_not_advertised_as_recognized"
         ]
     ),
     entry!(

@@ -27,6 +27,7 @@ QUERIES = [
     ("DSR-6-cursor", b"\x1b[6n", 0.4, 2.0),
     ("DECRQM-1-appcursor", b"\x1b[?1$p", 0.4, 2.0),
     ("DECRQM-6-origin", b"\x1b[?6$p", 0.4, 2.0),
+    ("DECRQM-69-margins", b"\x1b[?69$p", 0.4, 2.0),
     ("DECRQM-7-autowrap", b"\x1b[?7$p", 0.4, 2.0),
     ("DECRQM-25-cursorvis", b"\x1b[?25$p", 0.4, 2.0),
     ("DECRQM-1000-mouse", b"\x1b[?1000$p", 0.4, 2.0),
@@ -48,7 +49,10 @@ QUERIES = [
     ("DECRQSS-DECSCUSR", b"\x1bP$q q\x1b\\", 0.4, 2.0),
     ("kitty-kbd-flags", b"\x1b[?u", 0.4, 2.0),
     ("XTVERSION", b"\x1b[>0q", 0.4, 2.0),
-    ("DECXCPR", b"\x1b[6n", 0.4, 2.0),
+    ("DECXCPR", b"\x1b[?6n", 0.4, 2.0),
+    ("DSR-origin", b"\x1b[5;20r\x1b[?6h\x1b[H\x1b[6n", 0.4, 2.0),
+    ("DECXCPR-origin", b"\x1b[?6n", 0.4, 2.0),
+    ("DSR-origin-reset", b"\x1b[?6l\x1b[r\x1b[6n", 0.4, 2.0),
 ]
 
 
@@ -89,7 +93,7 @@ def main():
         termios.tcsetattr(fd, termios.TCSANOW, old)
     with open(out_path, "w") as f:
         for name, hexresp in results:
-            f.write(f"{name} {hexresp}\n")
+            f.write(f"{name} {hexresp}\n" if hexresp else f"{name}\n")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,7 @@
+step | xterm | koga | classification
+region | 1b5b313b3152 | 1b5b313b3152 | identical
+origin-home | 1b5b313b3152 | 1b5b313b3152 | identical
+private-origin-home | 1b5b3f313b313b3152 | 1b5b3f313b3152 | KNOWN-DIFF: xterm appends page=1; koga follows kitty two-parameter form
+origin-cup | 1b5b333b3452 | 1b5b333b3452 | identical
+private-origin-cup | 1b5b3f333b343b3152 | 1b5b3f333b3452 | KNOWN-DIFF: xterm appends page=1; koga follows kitty two-parameter form
+reset | 1b5b313b3152 | 1b5b313b3152 | identical

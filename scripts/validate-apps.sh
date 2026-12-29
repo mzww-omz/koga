@@ -82,6 +82,5 @@ run_app tmux "tmux new-session 'echo TMUX-INSIDE; exec zsh'" ""
 run_app git "git -C "$(pwd)" status" ""
 
 echo "=== PASS=$PASS FAIL=$FAIL (screenshots in $OUT)"
-echo "Unverified in this environment (not installed): nvim fzf btop htop"
-echo "lazygit yazi ranger bat eza fastfetch fish nushell ksh csh tcsh"
+echo "Smoke subset only; this is not the complete application matrix."
 [ "$FAIL" -eq 0 ]

@@ -211,11 +211,26 @@ impl PtyInbox {
             Err(_) => PtyNext::Empty,
         }
     }
+
+    /// Recheck after clearing the wake flag. A chunk found here belonged to
+    /// a send that may have seen the old flag and therefore not queued a wake.
+    fn recheck(&mut self) -> bool {
+        if self.pending.is_some() {
+            return true;
+        }
+        match self.rx.try_recv() {
+            Ok(chunk) => {
+                self.pending = Some(chunk);
+                true
+            }
+            Err(_) => false,
+        }
+    }
 }
 
 /// Coalesce reader wakeups instead of queueing one proxy event per read.
-/// The flag is cleared before each drain; races may cause a harmless
-/// duplicate empty wakeup, never reordering or dropping channel data.
+/// The flag stays set during drains and is cleared only after an empty
+/// drain plus recheck, so sustained output cannot requeue without bound.
 fn send_pty_wake(proxy: &EventLoopProxy<UserEvent>, pending: &AtomicBool, id: u64) {
     if !pending.swap(true, Ordering::AcqRel) {
         let _ = proxy.send_event(UserEvent::PtyChunk(id, Vec::new()));
@@ -627,14 +642,11 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
             elwt.set_control_flow(ControlFlow::Wait);
             match event {
                 Event::UserEvent(UserEvent::PtyChunk(tab_id, script_bytes)) => {
-                    // Drain this tab's PTY channel (hidden tabs too:
-                    // their terminal state must keep up, they just are
-                    // not rendered).
+                    // Schedule a bounded drain in AboutToWait (hidden tabs
+                    // too: their state advances, they just are not rendered).
                     if let Some(idx) = app.tab_index_by_id(tab_id) {
-                        app.tabs[idx]
-                            .pty_wake_pending
-                            .store(false, Ordering::Release);
-                        app.drain_pty(idx);
+                        app.tabs[idx].pty_more = true;
+                        elwt.set_control_flow(ControlFlow::Poll);
                         // Smoke-script bytes are written to the PTY as input.
                         if !script_bytes.is_empty() {
                             app.tabs[idx].write_input(&script_bytes);
@@ -669,10 +681,8 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                 Event::UserEvent(UserEvent::ChildExited(tab_id)) => {
                     if let Some(idx) = app.tab_index_by_id(tab_id) {
                         app.tabs[idx].child_exited = true;
-                        app.tabs[idx]
-                            .pty_wake_pending
-                            .store(false, Ordering::Release);
-                        app.drain_pty(idx);
+                        app.tabs[idx].pty_more = true;
+                        elwt.set_control_flow(ControlFlow::Poll);
                     }
                 }
                 Event::UserEvent(UserEvent::ConfigReload) => {
@@ -767,6 +777,11 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                 Event::AboutToWait => {
                     cleared_preedit = false;
                     committed = false;
+                    for idx in 0..app.tabs.len() {
+                        if app.tabs[idx].pty_more || app.tabs[idx].child_exited {
+                            app.drain_pty(idx);
+                        }
+                    }
                     let exited: Vec<u64> = app
                         .tabs
                         .iter()
@@ -788,6 +803,9 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         if Instant::now() >= deadline && !app.screenshot_taken {
                             app.window.request_redraw();
                         }
+                    }
+                    if app.tabs.iter().any(|tab| tab.pty_more) {
+                        elwt.set_control_flow(ControlFlow::Poll);
                     }
                 }
                 _ => {}
@@ -1141,9 +1159,10 @@ impl App {
         }
     }
 
-    /// Drain one bounded FIFO budget, then wake again only if a chunk was
-    /// deferred. Parser ordering is unchanged and no output is discarded.
-    fn drain_pty(&mut self, idx: usize) {
+    /// Drain one bounded FIFO budget in `AboutToWait`. Deferred work uses
+    /// `ControlFlow::Poll`, never a self-queued user event. When empty, clear
+    /// the reader flag and recheck so a concurrent send cannot lose its wake.
+    fn drain_pty(&mut self, idx: usize) -> bool {
         let mut bytes = 0usize;
         let mut chunks = 0usize;
         let more = loop {
@@ -1153,15 +1172,20 @@ impl App {
                     chunks += 1;
                     self.feed_pty(idx, &chunk);
                 }
-                PtyNext::Empty => break false,
+                PtyNext::Empty => {
+                    let tab = &mut self.tabs[idx];
+                    tab.pty_wake_pending.store(false, Ordering::Release);
+                    if tab.pty_inbox.recheck() {
+                        tab.pty_wake_pending.store(true, Ordering::Release);
+                        break true;
+                    }
+                    break false;
+                }
                 PtyNext::Deferred => break true,
             }
         };
         self.tabs[idx].pty_more = more;
-        if more {
-            let id = self.tabs[idx].id;
-            send_pty_wake(&self.proxy, &self.tabs[idx].pty_wake_pending, id);
-        }
+        more
     }
 
     /// Feed PTY output of tab `idx` through its protocol processor.
@@ -2119,6 +2143,19 @@ mod pty_inbox_tests {
         assert!(!more);
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].len(), MAX_PTY_BYTES_PER_EVENT + 1);
+    }
+
+    #[test]
+    fn recheck_preserves_a_chunk_that_arrived_after_empty() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut inbox = PtyInbox::new(rx);
+        assert!(matches!(inbox.next(0, 0), PtyNext::Empty));
+        tx.send(b"later".to_vec()).unwrap();
+        assert!(inbox.recheck());
+        match inbox.next(0, 0) {
+            PtyNext::Chunk(chunk) => assert_eq!(chunk, b"later"),
+            _ => panic!("rechecked chunk was lost"),
+        }
     }
 
     #[test]

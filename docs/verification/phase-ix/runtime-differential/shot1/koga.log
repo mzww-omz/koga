@@ -15,8 +15,8 @@
 [koga-diag] resize window to fit 80x24 grid: 808x488 -> 800x456
 [koga-diag] pty: spawning cmd=Some(["sh", "-c", "stty raw -echo; cat '/home/coder/koga/docs/verification/phase-vii/screenshots/shot1.bin'; printf '\\033[?25l'; sleep 30"]) cwd=None 80x24
 [koga-diag] pty: spawned ok (title="sh")
-[koga-diag] frame elapsed_us=8960 model_us=25 submit_us=8510 glyphs=0 cached=0
-[koga-diag] frame elapsed_us=333946 model_us=313692 submit_us=11233 glyphs=20 cached=14
-[koga-diag] frame elapsed_us=6363130 model_us=78 submit_us=658 glyphs=20 cached=14
-[koga-diag] frame elapsed_us=6363638 model_us=41 submit_us=428 glyphs=20 cached=14
-koga: screenshot saved to /tmp/koga-phaseix-native-geom-shot1/koga.png
+[koga-diag] frame elapsed_us=11028 model_us=28 submit_us=6688 glyphs=0 cached=0
+[koga-diag] frame elapsed_us=415331 model_us=393732 submit_us=10507 glyphs=20 cached=14
+[koga-diag] frame elapsed_us=6363785 model_us=58 submit_us=599 glyphs=20 cached=14
+[koga-diag] frame elapsed_us=6364179 model_us=38 submit_us=327 glyphs=20 cached=14
+koga: screenshot saved to /tmp/koga-phaseix-abouttowait-shot1/koga.png

@@ -1,0 +1,5 @@
+Unmodified event loop at eef4e4e: MARKER was not acknowledged within 2,000 ms.
+A first bounded-drain-only revision also failed to acknowledge MARKER within 5,000 ms;
+this isolated the remaining proxy-wakeup backlog and led to wake coalescing plus
+bounded-channel backpressure. The paused-producer control acknowledged input in
+63.743 ms, validating the input harness.

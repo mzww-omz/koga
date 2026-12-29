@@ -1,0 +1,6 @@
+PASS: GUI smoke test (758 distinct colors)
+PASS zsh; PASS bash; PASS dash
+PASS vim (insert and exit); PASS less (scroll and exit); PASS tmux; PASS git
+=== PASS=7 FAIL=0 ===
+Conditions: isolated Xvfb display and tmux socket, llvmpipe software GL.
+These are real-GUI interaction checks, not a complete application matrix or macOS result.

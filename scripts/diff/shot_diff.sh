@@ -5,7 +5,7 @@
 # rasterization tolerance (scripts/diff/compare_img.py).
 #
 # Controlled variables (section 4): geometry pinned to exactly COLS x ROWS
-# on both sides (kitty via two-point cell calibration + minimization,
+# on both sides (kitty via native cell-grid resize + pixel-shape guard,
 # koga via --cols/--rows which sizes the window from real font metrics),
 # font family/size matched (monospace 12pt = 16px at 96 DPI on both),
 # and the full color configuration pinned to koga's defaults on the
@@ -70,59 +70,29 @@ diff_kitty_start -c NONE "${PALETTE_OPTS[@]}" \
 WID="$(diff_kitty_window_id)"
 [ -n "$WID" ] || blocked "kitty window id"
 
-set_size() { xdotool windowsize "$WID" "$1" "$2" 2>/dev/null; sleep 0.35; }
 read_cur() { cat "$OUT/kitty.cur" 2>/dev/null; }
 
 for _ in $(seq 1 50); do [ -s "$OUT/kitty.cur" ] && break; sleep 0.2; done
 [ -s "$OUT/kitty.cur" ] || { diff_kitty_stop; blocked "kitty geometry reporter"; }
 
-# Two-point calibration of kitty's cell metrics: grid = floor(size/cell).
-set_size 400 300;  read -r R1 C1 <<<"$(read_cur)"
-set_size 1600 1000; read -r R2 C2 <<<"$(read_cur)"
-[ -n "${C1:-}" ] && [ -n "${C2:-}" ] && [ "$C2" -gt "$C1" ] 2>/dev/null \
-    || { diff_kitty_stop; blocked "kitty calibration feedback (C1=$C1 C2=$C2)"; }
-read -r CW CH <<<"$(python3 -c "
-c1,c2,r1,r2 = $C1,$C2,$R1,$R2
-print(round(1200/(c2-c1), 3), round(700/(r2-r1), 3))")"
-
-# Converge on a window size that yields exactly COLS x ROWS.
-W=$(( COLS * ${CW%.*} )); H=$(( ROWS * ${CH%.*} ))
-[ "$W" -gt 0 ] 2>/dev/null || W=800
-[ "$H" -gt 0 ] 2>/dev/null || H=456
+# Ask kitty to pin the cell grid directly. This avoids stale two-point
+# calibration reports leaving dead space that looks like fractional cells.
+kitty @ --to "unix:$DIFF_SOCK" resize-os-window --match all \
+    --unit cells --width "$COLS" --height "$ROWS" >/dev/null 2>&1 \
+    || { diff_kitty_stop; blocked "kitty native cell resize"; }
 CONVERGED=0
-for _ in $(seq 1 40); do
-    set_size "$W" "$H"
+for _ in $(seq 1 50); do
     read -r CR CC <<<"$(read_cur)"
     if [ "${CR:-0}" = "$ROWS" ] && [ "${CC:-0}" = "$COLS" ]; then
-        CONVERGED=1; break
+        CONVERGED=1
+        break
     fi
-    [ "${CC:-0}" -lt "$COLS" ] 2>/dev/null && W=$(( W + ${CW%.*} + 1 ))
-    [ "${CC:-0}" -gt "$COLS" ] 2>/dev/null && W=$(( W - ${CW%.*} - 1 ))
-    [ "${CR:-0}" -lt "$ROWS" ] 2>/dev/null && H=$(( H + ${CH%.*} + 1 ))
-    [ "${CR:-0}" -gt "$ROWS" ] 2>/dev/null && H=$(( H - ${CH%.*} - 1 ))
-    [ "$W" -gt 100 ] && [ "$H" -gt 100 ] 2>/dev/null || break
+    sleep 0.1
 done
-[ "$CONVERGED" = 1 ] || { diff_kitty_stop; blocked "kitty geometry did not converge (last ${CR:-?}x${CC:-?})"; }
-
-# Minimize dead space: shrink each dimension while the grid stays exact,
-# so the derived cell size (image/cols) drifts by less than 1px total.
-for _ in $(seq 1 15); do
-    set_size $(( W - 1 )) "$H"
-    read -r CR CC <<<"$(read_cur)"
-    [ "${CC:-0}" = "$COLS" ] && [ "${CR:-0}" = "$ROWS" ] || break
-    W=$(( W - 1 ))
-done
-for _ in $(seq 1 15); do
-    set_size "$W" $(( H - 1 ))
-    read -r CR CC <<<"$(read_cur)"
-    [ "${CC:-0}" = "$COLS" ] && [ "${CR:-0}" = "$ROWS" ] || break
-    H=$(( H - 1 ))
-done
-set_size "$W" "$H"
-read -r CR CC <<<"$(read_cur)"
-[ "${CR:-0}" = "$ROWS" ] && [ "${CC:-0}" = "$COLS" ] \
-    || { diff_kitty_stop; blocked "kitty geometry lost after minimization"; }
-echo "$W $H" >"$OUT/kitty.window"
+[ "$CONVERGED" = 1 ] \
+    || { diff_kitty_stop; blocked "kitty geometry did not converge (last ${CR:-?}x${CC:-?})"; }
+eval "$(xdotool getwindowgeometry --shell "$WID")"
+echo "$WIDTH $HEIGHT" >"$OUT/kitty.window"
 
 # Geometry pinned: release the fixture.
 touch "$OUT/go"
@@ -156,6 +126,13 @@ KOGA_CELL=$(grep -a "font: px=" "$OUT/koga.log" | head -1 \
     | sed -n 's/.*cell=\([0-9.]*\)x\([0-9.]*\).*/\1 \2/p')
 KOGA_CW=$(echo "$KOGA_CELL" | cut -d' ' -f1)
 KOGA_CH=$(echo "$KOGA_CELL" | cut -d' ' -f2)
+
+# A stale geometry report can leave dead space in the reference window. Do
+# not turn that harness failure into invented cell positions/semantic FAILs.
+KITTY_SHAPE=$(identify -format '%wx%h' "$OUT/kitty.png" 2>/dev/null)
+KOGA_SHAPE=$(identify -format '%wx%h' "$OUT/koga.png" 2>/dev/null)
+[ "$KITTY_SHAPE" = "$KOGA_SHAPE" ] \
+    || blocked "geometry mismatch: kitty=$KITTY_SHAPE koga=$KOGA_SHAPE (recalibrate)"
 
 # --- compare ------------------------------------------------------------------
 CMD=(python3 "$HERE/compare_img.py" "$OUT/kitty.png" "$OUT/koga.png"

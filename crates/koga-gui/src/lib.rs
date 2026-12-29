@@ -19,7 +19,9 @@
 #[cfg(not(target_os = "macos"))]
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "macos"))]
@@ -169,6 +171,57 @@ impl Backend {
     }
 }
 
+/// Maximum parser/grid work per GUI event turn. A single read chunk is
+/// always accepted, so these limits cannot stall on an oversized chunk.
+const MAX_PTY_BYTES_PER_EVENT: usize = 64 * 1024;
+const MAX_PTY_CHUNKS_PER_EVENT: usize = 16;
+
+enum PtyNext {
+    Chunk(Vec<u8>),
+    Empty,
+    Deferred,
+}
+
+/// FIFO PTY input with one pending chunk when an event-turn budget ends.
+struct PtyInbox {
+    rx: Receiver<Vec<u8>>,
+    pending: Option<Vec<u8>>,
+}
+
+impl PtyInbox {
+    fn new(rx: Receiver<Vec<u8>>) -> Self {
+        Self { rx, pending: None }
+    }
+
+    fn next(&mut self, bytes: usize, chunks: usize) -> PtyNext {
+        let next = match self.pending.take() {
+            Some(chunk) => Ok(chunk),
+            None => self.rx.try_recv(),
+        };
+        match next {
+            Ok(chunk)
+                if chunks > 0
+                    && (chunks >= MAX_PTY_CHUNKS_PER_EVENT
+                        || bytes.saturating_add(chunk.len()) > MAX_PTY_BYTES_PER_EVENT) =>
+            {
+                self.pending = Some(chunk);
+                PtyNext::Deferred
+            }
+            Ok(chunk) => PtyNext::Chunk(chunk),
+            Err(_) => PtyNext::Empty,
+        }
+    }
+}
+
+/// Coalesce reader wakeups instead of queueing one proxy event per read.
+/// The flag is cleared before each drain; races may cause a harmless
+/// duplicate empty wakeup, never reordering or dropping channel data.
+fn send_pty_wake(proxy: &EventLoopProxy<UserEvent>, pending: &AtomicBool, id: u64) {
+    if !pending.swap(true, Ordering::AcqRel) {
+        let _ = proxy.send_event(UserEvent::PtyChunk(id, Vec::new()));
+    }
+}
+
 /// One tab: an independent PTY, terminal state, and view state.
 /// Hidden tabs keep running (their reader threads keep feeding the
 /// terminal) but are never rendered.
@@ -179,7 +232,11 @@ struct Tab {
     processor: Processor,
     pty: PtySession,
     pty_writer: Box<dyn std::io::Write + Send>,
-    pty_rx: Receiver<Vec<u8>>,
+    pty_inbox: PtyInbox,
+    pty_wake_pending: Arc<AtomicBool>,
+    /// Set when a budget deferred output; child exit waits for this to clear.
+    pty_more: bool,
+    child_exited: bool,
     selection: Option<Selection>,
     selecting: bool,
     last_click: Option<(Instant, Point)>,
@@ -574,13 +631,10 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                     // their terminal state must keep up, they just are
                     // not rendered).
                     if let Some(idx) = app.tab_index_by_id(tab_id) {
-                        loop {
-                            let chunk = app.tabs[idx].pty_rx.try_recv();
-                            match chunk {
-                                Ok(chunk) => app.feed_pty(idx, &chunk),
-                                Err(_) => break,
-                            }
-                        }
+                        app.tabs[idx]
+                            .pty_wake_pending
+                            .store(false, Ordering::Release);
+                        app.drain_pty(idx);
                         // Smoke-script bytes are written to the PTY as input.
                         if !script_bytes.is_empty() {
                             app.tabs[idx].write_input(&script_bytes);
@@ -613,7 +667,13 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                     }
                 }
                 Event::UserEvent(UserEvent::ChildExited(tab_id)) => {
-                    app.close_tab_by_id(tab_id);
+                    if let Some(idx) = app.tab_index_by_id(tab_id) {
+                        app.tabs[idx].child_exited = true;
+                        app.tabs[idx]
+                            .pty_wake_pending
+                            .store(false, Ordering::Release);
+                        app.drain_pty(idx);
+                    }
                 }
                 Event::UserEvent(UserEvent::ConfigReload) => {
                     app.reload_config();
@@ -707,6 +767,15 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                 Event::AboutToWait => {
                     cleared_preedit = false;
                     committed = false;
+                    let exited: Vec<u64> = app
+                        .tabs
+                        .iter()
+                        .filter(|tab| tab.child_exited && !tab.pty_more)
+                        .map(|tab| tab.id)
+                        .collect();
+                    for id in exited {
+                        app.close_tab_by_id(id);
+                    }
                     if app.quit {
                         elwt.exit();
                         return;
@@ -798,8 +867,11 @@ fn spawn_tab(
     let mut reader = pty.take_reader();
     let pty_writer = pty.take_writer();
 
-    // Reader thread → channel → proxy wakeups.
-    let (tx, pty_rx) = channel::<Vec<u8>>();
+    // Reader thread → bounded channel → coalesced proxy wakeups. Backpressure
+    // bounds queued memory (64 × 16 KiB per tab) without dropping output.
+    let (tx, pty_rx) = sync_channel::<Vec<u8>>(64);
+    let pty_wake_pending = Arc::new(AtomicBool::new(false));
+    let reader_wake_pending = Arc::clone(&pty_wake_pending);
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -812,7 +884,7 @@ fn spawn_tab(
                     if tx.send(buf[..n].to_vec()).is_err() {
                         break;
                     }
-                    let _ = proxy.send_event(UserEvent::PtyChunk(id, Vec::new()));
+                    send_pty_wake(&proxy, &reader_wake_pending, id);
                 }
                 Err(_) => {
                     let _ = proxy.send_event(UserEvent::ChildExited(id));
@@ -829,7 +901,10 @@ fn spawn_tab(
         processor: Processor::new(),
         pty,
         pty_writer,
-        pty_rx,
+        pty_inbox: PtyInbox::new(pty_rx),
+        pty_wake_pending,
+        pty_more: false,
+        child_exited: false,
         selection: None,
         selecting: false,
         last_click: None,
@@ -1063,6 +1138,29 @@ impl App {
             self.fs.metrics().cell_height + 4.0
         } else {
             0.0
+        }
+    }
+
+    /// Drain one bounded FIFO budget, then wake again only if a chunk was
+    /// deferred. Parser ordering is unchanged and no output is discarded.
+    fn drain_pty(&mut self, idx: usize) {
+        let mut bytes = 0usize;
+        let mut chunks = 0usize;
+        let more = loop {
+            match self.tabs[idx].pty_inbox.next(bytes, chunks) {
+                PtyNext::Chunk(chunk) => {
+                    bytes = bytes.saturating_add(chunk.len());
+                    chunks += 1;
+                    self.feed_pty(idx, &chunk);
+                }
+                PtyNext::Empty => break false,
+                PtyNext::Deferred => break true,
+            }
+        };
+        self.tabs[idx].pty_more = more;
+        if more {
+            let id = self.tabs[idx].id;
+            send_pty_wake(&self.proxy, &self.tabs[idx].pty_wake_pending, id);
         }
     }
 
@@ -1939,6 +2037,99 @@ fn apply_ime_event(enabled: &mut bool, state: &mut ImeComposition, event: Ime) -
         }
     }
     None
+}
+
+#[cfg(test)]
+mod pty_inbox_tests {
+    use super::*;
+
+    fn drain(inbox: &mut PtyInbox) -> (bool, Vec<Vec<u8>>) {
+        let mut bytes = 0usize;
+        let mut chunks = 0usize;
+        let mut output = Vec::new();
+        loop {
+            match inbox.next(bytes, chunks) {
+                PtyNext::Chunk(chunk) => {
+                    bytes = bytes.saturating_add(chunk.len());
+                    chunks += 1;
+                    output.push(chunk);
+                }
+                PtyNext::Empty => return (false, output),
+                PtyNext::Deferred => return (true, output),
+            }
+        }
+    }
+
+    #[test]
+    fn chunk_budget_preserves_fifo_order() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for i in 0..1000usize {
+            tx.send(vec![(i % 256) as u8; 1024]).unwrap();
+        }
+        let mut inbox = PtyInbox::new(rx);
+        let mut received = Vec::new();
+        let mut calls = 0;
+        loop {
+            let (more, batch) = drain(&mut inbox);
+            assert!(batch.len() <= MAX_PTY_CHUNKS_PER_EVENT);
+            assert!(batch.iter().map(Vec::len).sum::<usize>() <= MAX_PTY_BYTES_PER_EVENT);
+            received.extend(batch);
+            calls += 1;
+            if !more {
+                break;
+            }
+            assert!(calls < 100, "drain failed to make progress");
+        }
+        assert_eq!(calls, 63);
+        assert_eq!(received.len(), 1000);
+        for (i, chunk) in received.iter().enumerate() {
+            assert_eq!(chunk, &vec![(i % 256) as u8; 1024]);
+        }
+    }
+
+    #[test]
+    fn byte_budget_preserves_split_escape_and_utf8() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut chunks: Vec<Vec<u8>> = (0..4).map(|i| vec![b'A' + i as u8; 16 * 1024]).collect();
+        let last = chunks[3].len();
+        chunks[3][last - 2] = 0x1b;
+        chunks[3][last - 1] = b'[';
+        chunks.push(b"31m\xe2\x82\xac".to_vec());
+        let expected = chunks.concat();
+        for chunk in chunks {
+            tx.send(chunk).unwrap();
+        }
+        let mut inbox = PtyInbox::new(rx);
+        let (more, first) = drain(&mut inbox);
+        assert!(more);
+        assert_eq!(first.len(), 4);
+        let (more, second) = drain(&mut inbox);
+        assert!(!more);
+        assert_eq!(second.len(), 1);
+        assert_eq!([first, second].concat().concat(), expected);
+    }
+
+    #[test]
+    fn single_oversized_chunk_is_accepted() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(vec![0x5a; MAX_PTY_BYTES_PER_EVENT + 1]).unwrap();
+        drop(tx);
+        let mut inbox = PtyInbox::new(rx);
+        let (more, batch) = drain(&mut inbox);
+        assert!(!more);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].len(), MAX_PTY_BYTES_PER_EVENT + 1);
+    }
+
+    #[test]
+    fn empty_disconnected_inbox_is_drained() {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        drop(tx);
+        let mut inbox = PtyInbox::new(rx);
+        let (more, batch) = drain(&mut inbox);
+        assert!(!more);
+        assert!(batch.is_empty());
+    }
 }
 
 #[cfg(test)]

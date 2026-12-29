@@ -16,7 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SHOT="${1:-/tmp/koga-smoke.png}"
-DISPLAY_NUM=":99"
+DISPLAY_NUM="${DISPLAY_NUM:-:99}"
 
 # Start Xvfb only if the display is not already available.
 if ! DISPLAY=$DISPLAY_NUM xdpyinfo >/dev/null 2>&1; then

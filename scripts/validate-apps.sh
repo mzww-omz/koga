@@ -15,8 +15,10 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:-/tmp/koga-appval}"
 mkdir -p "$OUT"
-DISPLAY_NUM=":99"
+DISPLAY_NUM="${DISPLAY_NUM:-:99}"
 export DISPLAY=$DISPLAY_NUM
+export TMUX_TMPDIR="$OUT/tmux"
+mkdir -p "$TMUX_TMPDIR"
 
 if ! xdpyinfo >/dev/null 2>&1; then
     setsid nohup Xvfb "$DISPLAY_NUM" -screen 0 1280x720x24 \

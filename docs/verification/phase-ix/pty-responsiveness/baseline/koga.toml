@@ -1,0 +1,13 @@
+[font]
+family = "DejaVu Sans Mono"
+size = 12.0
+[cursor]
+blinking = false
+[scrolling]
+history = 1000
+[terminal]
+term = "xterm-256color"
+[window]
+columns = 80
+lines = 24
+padding = [4.0, 4.0]

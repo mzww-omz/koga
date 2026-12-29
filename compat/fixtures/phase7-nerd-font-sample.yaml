@@ -1,0 +1,8 @@
+origin: synthetic
+application: null
+subsystem: rendering
+spec: "Unicode code charts, Phase VII defect report"
+capabilities: [unicode, rendering]
+expected: "All characters render without missing glyphs; procedural ranges (Braille, box drawing, block elements, Powerline) have correct geometry"
+pin: "24x80"
+verification: pending

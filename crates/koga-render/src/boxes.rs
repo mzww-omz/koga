@@ -75,6 +75,10 @@ pub fn is_procedural(c: char) -> bool {
         | '\u{2580}'..='\u{259F}'
         // ---- Braille patterns ----
         | '\u{2800}'..='\u{28FF}'
+        // ---- Symbols for Legacy Computing: sextants ----
+        // U+1FB00–U+1FB3B (60 chars; patterns 21/42/63 are skipped in
+        // the Unicode encoding — checkerboards and full block).
+        | '\u{1FB00}'..='\u{1FB3B}'
         // ---- Powerline separators ----
         | '\u{E0B0}'..='\u{E0BF}'
         | '\u{E0C0}'..='\u{E0C8}'
@@ -472,6 +476,78 @@ fn braille_cell(ctx: &Ctx, pattern: u8, color: Rgba, out: &mut Vec<RenderItem>) 
 }
 
 // ======================================================================
+// Symbols for Legacy Computing — sextant block mosaics (U+1FB00–U+1FB3F)
+// ======================================================================
+
+/// Sextant codepoint offset (from U+1FB00) → bit pattern.
+/// Built from UnicodeData.txt character names (BLOCK SEXTANT-N...).
+/// The Unicode encoding skips three patterns: 21 (sextants 1+3+5,
+/// checkerboard), 42 (sextants 2+4+6, inverse checkerboard), and 63
+/// (all six — available as U+2588 FULL BLOCK). This table maps around
+/// the gaps.
+pub const SEXTANT_PATTERNS: [u8; 60] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
+    53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+];
+
+/// Sextant bit → (row, col) in a 2-column × 3-row grid.
+///
+/// Sextant layout (same bit ordering as Braille dots 1-6):
+/// ```text
+///   1 4
+///   2 5
+///   3 6
+/// ```
+///
+/// Bit assignment (offset from U+1FB00):
+/// - bit 0 (0x01) = sextant 1 = (row 0, col 0)
+/// - bit 1 (0x02) = sextant 2 = (row 1, col 0)
+/// - bit 2 (0x04) = sextant 3 = (row 2, col 0)
+/// - bit 3 (0x08) = sextant 4 = (row 0, col 1)
+/// - bit 4 (0x10) = sextant 5 = (row 1, col 1)
+/// - bit 5 (0x20) = sextant 6 = (row 2, col 1)
+pub const SEXTANT_POSITIONS: [(usize, usize); 6] = [
+    (0, 0), // bit 0 = sextant 1 = top-left
+    (1, 0), // bit 1 = sextant 2 = mid-left
+    (2, 0), // bit 2 = sextant 3 = bottom-left
+    (0, 1), // bit 3 = sextant 4 = top-right
+    (1, 1), // bit 4 = sextant 5 = mid-right
+    (2, 1), // bit 5 = sextant 6 = bottom-right
+];
+
+/// Draw a sextant block mosaic (U+1FB00–U+1FB3F).
+///
+/// The cell is divided into a 2×3 grid of rectangular blocks. Each
+/// set bit fills its sextant completely (blocks tile seamlessly —
+/// no gaps between adjacent sextants or cells).
+fn sextant_cell(ctx: &Ctx, pattern: u8, color: Rgba, out: &mut Vec<RenderItem>) {
+    if pattern == 0 {
+        return;
+    }
+    // Sextant dimensions. Integer division; last row/col absorbs
+    // remainder so the grid covers the full cell exactly.
+    let qw0 = ctx.w / 2;
+    let qw1 = ctx.w - qw0;
+    let qh0 = ctx.h / 3;
+    let qh1 = ctx.h / 3;
+    let qh2 = ctx.h - 2 * (ctx.h / 3);
+    let qws = [qw0, qw1];
+    let qhs = [qh0, qh1, qh2];
+    let qy_offsets = [0, qh0, qh0 + qh1];
+
+    for (bit, &(row, col)) in SEXTANT_POSITIONS.iter().enumerate() {
+        if pattern & (1 << bit) == 0 {
+            continue;
+        }
+        let qx = ctx.x + if col == 0 { 0 } else { qw0 };
+        let qy = ctx.y + qy_offsets[row];
+        // Fill the entire sextant (blocks tile seamlessly).
+        rect(out, qx, qy, qws[col], qhs[row], color);
+    }
+}
+
+// ======================================================================
 // Powerline separators (U+E0B0–U+E0D4)
 // ======================================================================
 
@@ -780,6 +856,14 @@ pub fn procedural_cell(
     if ('\u{2800}'..='\u{28FF}').contains(&c) {
         let pattern = (c as u32 - 0x2800) as u8;
         braille_cell(&ctx, pattern, color, out);
+        return true;
+    }
+
+    // ---- Symbols for Legacy Computing: sextants ----
+    if ('\u{1FB00}'..='\u{1FB3B}').contains(&c) {
+        let offset = (c as u32 - 0x1FB00) as usize;
+        let pattern = SEXTANT_PATTERNS[offset];
+        sextant_cell(&ctx, pattern, color, out);
         return true;
     }
 

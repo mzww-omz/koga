@@ -1381,3 +1381,94 @@ fn pixel_braille_dot_quadrant_centering() {
         );
     }
 }
+
+// ---- Symbols for Legacy Computing: sextant tests ----
+
+/// Sextant bit-to-position mapping (same bit order as Braille dots 1-6,
+/// but 2×3 grid instead of 2×4).
+#[test]
+fn sextant_positions_match_unicode() {
+    assert_eq!(
+        crate::boxes::SEXTANT_POSITIONS,
+        [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)]
+    );
+}
+
+/// All 60 sextant patterns produce the correct number of filled
+/// sextants (popcount of the pattern from the lookup table).
+#[test]
+fn sextant_all_60_patterns_count() {
+    for offset in 0..60usize {
+        let c = char::from_u32(0x1FB00 + offset as u32).unwrap();
+        let pattern = crate::boxes::SEXTANT_PATTERNS[offset];
+        let items = proc_rects(c, 10, 18);
+        let expected = pattern.count_ones() as usize;
+        assert_eq!(
+            items.len(),
+            expected,
+            "U+{:04X} (offset {offset}, pattern {pattern:06b}): got {} rects, expected {expected}",
+            c as u32,
+            items.len()
+        );
+    }
+}
+
+/// Sextants tile seamlessly: the maximum pattern (62 = sextants
+/// 2+3+4+5+6) plus the missing sextant 1 covers the entire cell.
+#[test]
+fn sextant_tile_seamlessly() {
+    // U+1FB3B = offset 59 = pattern 62 = sextants 2+3+4+5+6 (all but top-left).
+    // Together with U+1FB00 (sextant 1 only), they cover the full cell.
+    let most = proc_rects('\u{1FB3B}', 10, 18);
+    let one = proc_rects('\u{1FB00}', 10, 18);
+    let most_area: i32 = rects_of(&most).iter().map(|v| v.2 * v.3).sum();
+    let one_area: i32 = rects_of(&one).iter().map(|v| v.2 * v.3).sum();
+    assert_eq!(
+        most_area + one_area,
+        10 * 18,
+        "pattern 62 + pattern 1 must cover the full cell: {most_area} + {one_area}"
+    );
+}
+
+/// Individual sextants are at correct positions (verified against
+/// UnicodeData.txt names).
+#[test]
+fn sextant_individual_positions() {
+    // At 10x18: sextants are 5 wide, 6 tall each.
+    // U+1FB00 = offset 0 = pattern 1 = sextant 1 (top-left)
+    let items = proc_rects('\u{1FB00}', 10, 18);
+    let rects = rects_of(&items);
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0], (0, 0, 5, 6), "sextant 1 at top-left");
+
+    // U+1FB07 = offset 7 = pattern 8 = sextant 4 (top-right)
+    let items = proc_rects('\u{1FB07}', 10, 18);
+    let rects = rects_of(&items);
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0], (5, 0, 5, 6), "sextant 4 at top-right");
+
+    // U+1FB1E = offset 30 = pattern 32 = sextant 6 (bottom-right)
+    let items = proc_rects('\u{1FB1E}', 10, 18);
+    let rects = rects_of(&items);
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0], (5, 12, 5, 6), "sextant 6 at bottom-right");
+}
+
+/// Sextants stay within cell bounds at various sizes.
+#[test]
+fn sextant_within_bounds() {
+    for (w, h) in [(10, 18), (20, 36), (8, 15), (7, 13), (1, 1), (3, 5)] {
+        for offset in 0..60usize {
+            let c = char::from_u32(0x1FB00 + offset as u32).unwrap();
+            let items = proc_rects(c, w, h);
+            for item in &items {
+                let (x, y, rw, rh) = rects_of(std::slice::from_ref(item))[0];
+                assert!(
+                    x >= 0 && y >= 0 && x + rw <= w && y + rh <= h,
+                    "U+{:04X} at {w}x{h}: sextant ({x},{y},{rw},{rh}) out of bounds",
+                    c as u32
+                );
+            }
+        }
+    }
+}

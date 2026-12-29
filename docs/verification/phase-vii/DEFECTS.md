@@ -264,9 +264,10 @@ produced false PASS/FAIL results:
   0.32.2 nor koga answers it (verified by probe); vibe proceeds after
   its timeout. Not a differential defect vs the available reference;
   recorded for future implementation.
-- **G2. Partial procedural box-drawing coverage** — dashed lines,
-  arcs, diagonals, mixed single/double lines render from the font
-  (dimmer than procedural). Common TUI lines are all procedural.
+- **G2. ~~Partial procedural box-drawing coverage~~ RESOLVED** —
+  dashed lines (U+2504–250B, U+254C–254F), rounded corners
+  (U+256D–2570), diagonals (U+2571–2573), and mixed single/double
+  junctions (U+2520–254B) are now procedurally rendered. See D10.
 - **G3. No font hinting** — fontdue is unhinted; complex glyphs
   (CJK) render dimmer than freetype-hinted references. Documented as
   a rasterizer limitation; correctness (right glyph, color, position)
@@ -274,5 +275,106 @@ produced false PASS/FAIL results:
 - **G4. WezTerm / Ghostty unavailable** — downloads returned 404
   (9-byte "Not Found" files); macOS Terminal.app unavailable on
   Linux. Recorded as BLOCKED reference scenarios.
-- **G5. macOS-specific behavior** — all PENDING-HARDWARE; see
-  `scripts/macos/README.md` checklist. No macOS claim is made.
+- **G5. macOS-specific behavior** — CoreText cascade
+  (coretext.rs) is compile-verified only (`cargo check --target
+  aarch64-apple-darwin`); not run on macOS hardware. Metal renderer
+  pixel output has no readback path. See `scripts/phase7/macos-handoff.sh`
+  for the user-run verification script.
+- **G6. Symbols for Legacy Computing (U+1FB00–U+1FBFF)** — not
+  procedurally rendered; fall back to font rendering. Lower priority
+  (rarely used by mainstream TUI apps).
+
+---
+
+## D10. Braille patterns render as missing glyphs — FIXED (Phase VII follow-up)
+
+- **Found**: user report on Apple Silicon Mac with UDEV Gothic 35NF;
+  Braille Patterns (U+2800–U+28FF) render as missing glyphs. Ghostty
+  renders the same strings correctly.
+- **Root cause**: verified on Linux with fontTools — DejaVu Sans Mono
+  has **0/256** Braille coverage. The font fallback chain resolved
+  Braille to FreeMono (fontconfig) — a monospace font with different
+  cell metrics, causing misaligned dots. On macOS (before CoreText
+  fallback was added), the fontdb scan picked fonts in arbitrary
+  order, often non-monospace fonts with wrong metrics or no coverage
+  at all. UDEV Gothic 35NF (a Japanese font, even the Nerd Font
+  patched variant) has zero Braille coverage.
+- **Fix**: (a) procedural Braille rendering in `koga-render/src/boxes.rs`
+  — all 256 patterns with mathematically correct dot positions (2×4
+  grid, standard dot numbering), DPR-independent, renderer-independent
+  (shared Scene/RenderItem model for GL + Metal); (b) `.notdef`
+  rejection in `Face::glyph_index` (glyph ID 0 no longer counts as
+  coverage); (c) CoreText cascade fallback on macOS
+  (`koga-text/src/coretext.rs`).
+- **Verified**: 17 new tests (dot positions, all-256 dot counts,
+  bounds at 5 cell sizes, DPR scaling, quadrant centroid verification
+  via CPU rasterizer). Corpus fixture `phase7-braille-all` PASS vs
+  kitty. Diagnostic: `cargo run -p koga-text --example diagnose-glyphs`.
+- **Commits**: `704a4ea`, `99e662c`, `cd7237d`.
+
+## D11. Powerline symbols missing — FIXED (Phase VII follow-up)
+
+- **Found**: user report — Powerline symbols including U+E0B0 and
+  U+E0B2 are missing on macOS. Ghostty renders them correctly.
+- **Root cause**: verified on Linux — DejaVu Sans Mono has **zero**
+  Powerline PUA coverage. On Linux, fontconfig luckily finds JetBrains
+  Mono (Nerd Font patched, in ~/.fonts). On macOS without a Nerd Font
+  installed, the fontdb scan (pre-CoreText) picked arbitrary fonts or
+  none. UDEV Gothic 35NF's Nerd Font patch may cover some Powerline
+  codepoints but not all.
+- **Fix**: (a) procedural Powerline rendering — filled triangles
+  (E0B0/E0B2), thin chevrons (E0B1/E0B3), half/corner triangles
+  (E0B4–E0BF), drawn as horizontal pixel strips for crisp edges at
+  any DPR; (b) CoreText cascade fallback on macOS for any remaining
+  PUA codepoints; (c) `.notdef` rejection prevents wrong-glyph
+  rendering.
+- **Verified**: 8 new tests (triangle geometry, mirror symmetry,
+  edge-reaching, chevron vs triangle area, bounds at 5 sizes).
+  Corpus fixture `phase7-powerline-all` PASS vs kitty. Screenshot
+  differential: 1 wrong_color cell (procedural triangle edge vs font
+  glyph edge antialiasing — both valid renderings).
+- **Commits**: `704a4ea`, `99e662c`, `cd7237d`.
+
+## D12. Some Nerd Font icons render, others don't — ROOT CAUSE DOCUMENTED
+
+- **Found**: user report — some Nerd Font icons render correctly
+  while others do not.
+- **Root cause**: verified on Linux — no Nerd Font is installed.
+  Each PUA codepoint resolves independently via fontconfig to
+  whatever font happens to cover it: Unifont Sample (bitmap font,
+  poor quality), MathJax (FA-Ext), DejaVu Sans (partial Octicons).
+  The "some work, some don't" pattern is because different PUA
+  ranges are covered by different fallback fonts with inconsistent
+  quality and metrics. On macOS with UDEV Gothic 35NF (Nerd Font
+  patched), icons in the patched ranges render; icons outside those
+  ranges depend on the CoreText cascade (now implemented).
+- **Fix**: (a) `.notdef` rejection prevents rendering wrong glyphs;
+  (b) CoreText cascade on macOS provides system-recommended fallback;
+  (c) diagnostic tool `diagnose-glyphs` shows the exact resolution
+  path per codepoint. **User action required**: install a Nerd Font
+  (e.g. JetBrainsMono Nerd Font, UDEV Gothic NF) for consistent icon
+  rendering. Procedural rendering deliberately does NOT fabricate
+  arbitrary Nerd Font icons.
+- **Verified**: diagnostic output documents resolution path for
+  representative PUA codepoints (U+F07C → Unifont Sample bitmap,
+  U+F401 → Unifont Sample). Corpus fixture `phase7-nerd-font-sample`
+  PASS (text-level; pixel quality depends on installed fonts).
+- **Commits**: `bf0ca33`.
+
+## D13. Glyph ID 0 (.notdef) treated as valid coverage — FIXED
+
+- **Found**: code review during Phase VII font resolution audit.
+- **Root cause**: `Face::glyph_index` returned `Some(0)` for chars
+  mapped to glyph ID 0 (.notdef) in the cmap. Some fonts map unused
+  codepoints to glyph 0, which was treated as "covers this char",
+  causing .notdef boxes to render instead of falling through to a
+  font with real coverage.
+- **Fix**: `Face::glyph_index` now rejects glyph ID 0. Same filter
+  applied to `fontconfig::resolve_char`, the fontdb scan path, and
+  the new `coretext::resolve_char`. Added `Face::raw_glyph_index`
+  for diagnostics to distinguish "not in cmap" from "mapped to
+  .notdef".
+- **Verified**: existing test suite passes (139 koga-core + 45
+  koga-render + all others). Diagnostic tool shows raw vs filtered
+  glyph index for each codepoint.
+- **Commits**: `704a4ea`.

@@ -34,7 +34,10 @@ fn procedural_bench() {
     let iterations = 100_000;
     let (w, h) = (10, 19);
 
-    println!("\n=== Procedural glyph rendering cost ({} iterations, {}x{} cell) ===", iterations, w, h);
+    println!(
+        "\n=== Procedural glyph rendering cost ({} iterations, {}x{} cell) ===",
+        iterations, w, h
+    );
     println!("{:<30} {:>12} {:>10}", "Character", "ns/call", "rects");
 
     let cases: &[(&str, char)] = &[
@@ -58,7 +61,15 @@ fn procedural_bench() {
         let ns = bench_procedural(*c, w, h, iterations);
         // Count rects produced.
         let mut items = Vec::new();
-        koga_render::boxes::procedural_cell(*c, 0, 0, w, h, Rgba::new(1.0, 1.0, 1.0, 1.0), &mut items);
+        koga_render::boxes::procedural_cell(
+            *c,
+            0,
+            0,
+            w,
+            h,
+            Rgba::new(1.0, 1.0, 1.0, 1.0),
+            &mut items,
+        );
         println!("{:<30} {:>10.1} {:>10}", name, ns, items.len());
     }
 
@@ -68,7 +79,15 @@ fn procedural_bench() {
     for (name, c) in cases {
         let ns = bench_procedural(*c, 20, 38, iterations);
         let mut items = Vec::new();
-        koga_render::boxes::procedural_cell(*c, 0, 0, 20, 38, Rgba::new(1.0, 1.0, 1.0, 1.0), &mut items);
+        koga_render::boxes::procedural_cell(
+            *c,
+            0,
+            0,
+            20,
+            38,
+            Rgba::new(1.0, 1.0, 1.0, 1.0),
+            &mut items,
+        );
         println!("{:<30} {:>10.1} {:>10}", name, ns, items.len());
     }
 }

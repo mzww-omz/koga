@@ -38,6 +38,16 @@ in the protocol registry (`docs/PROTOCOLS.md`) and platform matrix
   emoji+VS16 work.
 - **macOS screenshot flag**: `--screenshot` works on the GL backend
   only; Metal readback is not implemented (use Cmd+Shift+4).
+- **Symbols for Legacy Computing** (U+1FB00–U+1FBFF): not
+  procedurally rendered; fall back to font rendering. Rarely used by
+  mainstream TUI apps.
+- **Nerd Font icons**: rendered through font fallback, not
+  procedurally. Quality depends on installed fonts — a Nerd Font
+  (e.g. JetBrainsMono Nerd Font) must be installed for consistent
+  icon rendering. Without one, PUA codepoints resolve to whatever
+  font fontconfig/CoreText picks (possibly bitmap fonts like
+  Unifont). Use `cargo run -p koga-text --example diagnose-glyphs`
+  to trace the resolution path for specific codepoints.
 
 ## Implemented in the GUI (alpha.2), verified on Linux/Xvfb
 

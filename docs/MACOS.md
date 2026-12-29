@@ -26,6 +26,8 @@ scripts/run-macos.sh --foreground
 | Links into a binary on macOS | **Verified** on Apple Silicon (Phase VI) |
 | Runs / renders on macOS hardware | **Verified for the native Metal scene and user-confirmed interactive fixes through `51d6aa2`** |
 | Phase IX font/config/reload changes | Linux runtime and cross type-check verified; **Apple Silicon pixel/input reload verification still required** |
+| Phase VII glyph rendering (Braille, Powerline, box drawing) | Procedural rendering is renderer-independent (shared Scene model); **Linux-verified via CPU rasterizer + corpus vs kitty. macOS Metal pixel output NOT yet verified** |
+| Phase VII CoreText font fallback (coretext.rs) | **Compile-verified only** (`cargo check --target aarch64-apple-darwin`); not run on macOS hardware. Run `scripts/phase7/macos-handoff.sh` on your Mac |
 
 The Metal backend and macOS platform layer have executed on Apple M5
 hardware. Native Retina, physical JIS Backspace/input, Japanese IME event

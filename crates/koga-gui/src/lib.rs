@@ -550,6 +550,8 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         });
     }
 
+    let mut cleared_preedit = false;
+    let mut committed = false;
     event_loop
         .run(move |event, elwt| {
             elwt.set_control_flow(ControlFlow::Wait);
@@ -652,11 +654,26 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                         if diag::trace_input() {
                             eprintln!("key {event:?}");
                         }
-                        if event.state == winit::event::ElementState::Pressed {
+                        let consumed = (std::mem::take(&mut cleared_preedit)
+                            && matches!(
+                                event.logical_key,
+                                Key::Named(NamedKey::Escape | NamedKey::Backspace)
+                            ))
+                            || (std::mem::take(&mut committed)
+                                && matches!(event.logical_key, Key::Named(NamedKey::Enter)));
+                        if !consumed && event.state == winit::event::ElementState::Pressed {
                             app.on_key(&event);
                         }
                     }
-                    WindowEvent::Ime(ime) => app.on_ime(ime),
+                    WindowEvent::Ime(ime) => {
+                        // AppKit can clear marked text before forwarding the
+                        // command that cancelled it in the same event batch.
+                        cleared_preedit = cfg!(target_os = "macos")
+                            && matches!(&ime, Ime::Preedit(text, _) if text.is_empty())
+                            && !app.tabs[app.active].ime.preedit.is_empty();
+                        committed = cfg!(target_os = "macos") && matches!(&ime, Ime::Commit(_));
+                        app.on_ime(ime);
+                    }
                     WindowEvent::MouseInput { state, button, .. } => {
                         app.on_mouse_input(state, button);
                     }
@@ -669,6 +686,8 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
                     _ => {}
                 },
                 Event::AboutToWait => {
+                    cleared_preedit = false;
+                    committed = false;
                     if app.quit {
                         elwt.exit();
                         return;

@@ -1281,7 +1281,7 @@ fn build_row_glyphs(
             let sub_end = i; // exclusive
             let byte_start = clusters[sub_start].off;
             let byte_end = clusters[sub_end - 1].off + clusters[sub_end - 1].len;
-            let shaped = fs.shape(face, &text[byte_start..byte_end]);
+            let shaped = fs.shape_cached(face, &text[byte_start..byte_end]);
 
             for (gi, sg) in shaped.iter().enumerate() {
                 let cluster = byte_start + sg.cluster as usize;

@@ -116,6 +116,25 @@ fn space_is_zero_size_but_cached() {
 }
 
 #[test]
+fn cached_shaping_respects_size_and_ligatures() {
+    let mut fs = FontSystem::new("monospace", &[], 16.0, 1.0);
+    let face = fs.resolve_char('a', false, false).unwrap();
+    let first = fs.shape_cached(face, "a→b");
+    assert!(std::sync::Arc::ptr_eq(
+        &first,
+        &fs.shape_cached(face, "a→b")
+    ));
+    fs.set_px_size(32.0);
+    let larger = fs.shape_cached(face, "a→b");
+    assert!(larger[0].x_advance > first[0].x_advance);
+    fs.set_ligatures(true);
+    assert!(!std::sync::Arc::ptr_eq(
+        &larger,
+        &fs.shape_cached(face, "a→b")
+    ));
+}
+
+#[test]
 fn shaping_produces_positioned_glyphs() {
     let Some(mut fs) = test_fs() else { return };
     let id = fs.resolve_char('a', false, false).expect("face");

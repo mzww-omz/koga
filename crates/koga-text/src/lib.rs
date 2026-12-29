@@ -91,6 +91,8 @@ pub struct FontSystem {
     letter_spacing: f32,
     metrics: Metrics,
     ligatures: bool,
+    shaped_runs: HashMap<FaceId, HashMap<String, Arc<[ShapedGlyph]>>>,
+    shaped_count: usize,
     // -- Color emoji (CBDT/CBLC) -----------------------------------------
     /// Color-bitmap faces discovered on demand (fontdue cannot load
     /// CBDT-only fonts: they have no outline tables).
@@ -166,6 +168,8 @@ impl FontSystem {
                 px_size,
             },
             ligatures: false,
+            shaped_runs: HashMap::new(),
+            shaped_count: 0,
             color_faces: Vec::new(),
             color_char_face: HashMap::new(),
             color_cluster_cache: HashMap::new(),
@@ -178,7 +182,10 @@ impl FontSystem {
     }
 
     pub fn set_ligatures(&mut self, enabled: bool) {
-        self.ligatures = enabled;
+        if self.ligatures != enabled {
+            self.clear_shaped_runs();
+            self.ligatures = enabled;
+        }
     }
 
     pub fn ligatures(&self) -> bool {
@@ -192,6 +199,7 @@ impl FontSystem {
         }
         self.px_size = px;
         self.cache.clear();
+        self.clear_shaped_runs();
         self.recompute_metrics();
     }
 
@@ -358,6 +366,11 @@ impl FontSystem {
             }
         }
         if result.is_none() {
+            result = self.faces.iter().position(|face| {
+                face.bold == bold && face.italic == italic && face.glyph_index(c).is_some()
+            });
+        }
+        if result.is_none() {
             // Last resort, platform authority first: ask fontconfig
             // for a font covering this char (the same per-char fallback
             // kitty uses). fontdb's own iteration order picked arbitrary
@@ -381,26 +394,15 @@ impl FontSystem {
             // Fallback: any installed font covering the char, in
             // fontdb's order (non-fontconfig platforms).
             if result.is_none() {
-                let query = Query {
-                    families: &[Family::Monospace, Family::SansSerif, Family::Serif],
-                    ..Query::default()
-                };
-                let candidates: Vec<fontdb::ID> = self
+                // A database face already identifies its exact collection
+                // index. Re-querying by family here scans the entire database
+                // for each face on every uncached character.
+                let candidates: Vec<_> = self
                     .db
                     .faces()
-                    .filter(|f| {
-                        f.families.iter().any(|(fam, _)| {
-                            self.db
-                                .query(&Query {
-                                    families: &[Family::Name(fam)],
-                                    ..Query::default()
-                                })
-                                .is_some()
-                        })
-                    })
+                    .filter(|f| !f.families.is_empty())
                     .map(|f| f.id)
                     .collect();
-                let _ = query;
                 for fid in candidates {
                     let loaded = self.db.with_face_data(fid, |data, index| {
                         let face = ttf_parser::Face::parse(data, index).ok()?;
@@ -501,6 +503,30 @@ impl FontSystem {
         let upem = rb_face.units_per_em() as f32;
         let px_scale = if upem > 0.0 { self.px_size / upem } else { 1.0 };
         shape::shape_run(&rb_face, text, self.ligatures, px_scale)
+    }
+
+    fn clear_shaped_runs(&mut self) {
+        self.shaped_runs.clear();
+        self.shaped_count = 0;
+    }
+
+    /// Reuse unchanged runs across frames, including their cluster offsets.
+    pub fn shape_cached(&mut self, face: FaceId, text: &str) -> Arc<[ShapedGlyph]> {
+        if let Some(run) = self.shaped_runs.get(&face).and_then(|runs| runs.get(text)) {
+            return Arc::clone(run);
+        }
+        let run: Arc<[ShapedGlyph]> = self.shape(face, text).into();
+        if text.len() <= 1024 {
+            if self.shaped_count >= 1024 {
+                self.clear_shaped_runs();
+            }
+            self.shaped_runs
+                .entry(face)
+                .or_default()
+                .insert(text.into(), Arc::clone(&run));
+            self.shaped_count += 1;
+        }
+        run
     }
 
     /// Units-per-em of a face (for scale computations).

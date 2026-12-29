@@ -1750,7 +1750,7 @@ pub fn push_glyph_verts(
     }
 }
 
-mod boxes;
+pub mod boxes;
 #[cfg(test)]
 pub mod raster;
 

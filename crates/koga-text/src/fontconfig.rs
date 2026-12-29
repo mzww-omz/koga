@@ -118,9 +118,14 @@ fn resolve_char_uncached(c: char, bold: bool, italic: bool) -> Option<ResolvedFo
     }
     // Verify the match actually covers the char (fontconfig charset
     // matching is authoritative, but double-check before caching).
+    // Reject .notdef (glyph 0) mappings: a cmap entry pointing at
+    // .notdef is not real coverage.
     let data = std::fs::read(&file).ok()?;
     let face = ttf_parser::Face::parse(&data, index).ok()?;
-    face.glyph_index(c)?;
+    match face.glyph_index(c) {
+        Some(g) if g.0 != 0 => {}
+        _ => return None,
+    }
     Some(ResolvedFont {
         family: matched_family,
         file,

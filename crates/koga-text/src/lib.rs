@@ -141,7 +141,25 @@ impl FontDiagnostics {
 
 impl Face {
     /// Glyph index for a char, if this face covers it.
+    ///
+    /// Returns `None` when the char is absent from the cmap **or** maps
+    /// to glyph ID 0 (`.notdef`). A cmap entry pointing at .notdef is a
+    /// font's way of saying "I have a slot for this codepoint but no
+    /// real glyph" — treating it as coverage would render the .notdef
+    /// box (or blank) instead of falling through to a font that actually
+    /// covers the char. Found during Phase VII glyph audit: several CJK
+    /// and symbol fonts map unused codepoints to glyph 0.
     pub fn glyph_index(&self, c: char) -> Option<u32> {
+        let face = ttf_parser::Face::parse(&self.data, self.index).ok()?;
+        match face.glyph_index(c) {
+            Some(g) if g.0 != 0 => Some(g.0 as u32),
+            _ => None,
+        }
+    }
+
+    /// Raw glyph index including .notdef (glyph 0). Used by diagnostics
+    /// to distinguish "not in cmap" from "mapped to .notdef".
+    pub fn raw_glyph_index(&self, c: char) -> Option<u32> {
         let face = ttf_parser::Face::parse(&self.data, self.index).ok()?;
         face.glyph_index(c).map(|g| g.0 as u32)
     }
@@ -645,23 +663,25 @@ impl FontSystem {
                 for fid in candidates {
                     let loaded = self.db.with_face_data(fid, |data, index| {
                         let face = ttf_parser::Face::parse(data, index).ok()?;
-                        if face.glyph_index(c).is_some() {
-                            let info = self.db.face(fid)?;
-                            let fam = info
-                                .families
-                                .first()
-                                .map(|n| n.0.clone())
-                                .unwrap_or_default();
-                            Some((
-                                data.to_vec(),
-                                index,
-                                fam,
-                                info.post_script_name.clone(),
-                                format_font_source(&info.source),
-                            ))
-                        } else {
-                            None
+                        // Reject .notdef (glyph 0) mappings — same rule as
+                        // Face::glyph_index above.
+                        match face.glyph_index(c) {
+                            Some(g) if g.0 != 0 => {}
+                            _ => return None,
                         }
+                        let info = self.db.face(fid)?;
+                        let fam = info
+                            .families
+                            .first()
+                            .map(|n| n.0.clone())
+                            .unwrap_or_default();
+                        Some((
+                            data.to_vec(),
+                            index,
+                            fam,
+                            info.post_script_name.clone(),
+                            format_font_source(&info.source),
+                        ))
                     });
                     if let Some(Some((data, index, fam, post_script_name, source))) = loaded {
                         let data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
@@ -694,6 +714,164 @@ impl FontSystem {
         }
         self.char_face.insert(key, result);
         result
+    }
+
+    /// Diagnostic: trace the complete resolution path for one codepoint.
+    /// Returns a human-readable report of every step: which faces were
+    /// tried, whether each covers the char, and which face was selected.
+    /// Used by `--diagnose-glyph` and tests; not on the hot path.
+    pub fn diagnose_char(&mut self, c: char, bold: bool, italic: bool) -> Vec<String> {
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "=== Resolution path for U+{:04X} '{}' (bold={}, italic={}) ===",
+            c as u32, c, bold, italic
+        ));
+
+        // Check cache first.
+        let key = (c, bold, italic);
+        if let Some(cached) = self.char_face.get(&key) {
+            lines.push(format!("cached result: {:?}", cached));
+            if let Some(id) = cached {
+                let f = self.face(*id);
+                lines.push(format!("  -> face #{}: {}", id, f.family));
+            }
+            return lines;
+        }
+
+        // Step 1: primary family.
+        lines.push("step 1: primary family".to_string());
+        let primary = self.ensure_family_loaded(&self.primary_family.clone(), bold, italic);
+        match primary {
+            Some(id) => {
+                let f = self.face(id);
+                let raw = f.raw_glyph_index(c);
+                let filtered = f.glyph_index(c);
+                lines.push(format!(
+                    "  face #{}: {} (source: {})",
+                    id, f.family, f.source
+                ));
+                lines.push(format!("    raw glyph_index: {:?}", raw));
+                lines.push(format!("    filtered (rejects .notdef): {:?}", filtered));
+                if filtered.is_some() {
+                    lines.push(format!("  -> SELECTED face #{}", id));
+                    return lines;
+                }
+            }
+            None => lines.push("  primary family not loaded".to_string()),
+        }
+
+        // Step 2: configured fallback families.
+        lines.push("step 2: configured fallback families".to_string());
+        for fam in self.fallback_families.clone() {
+            match self.ensure_family_loaded(&fam, bold, italic) {
+                Some(id) => {
+                    let f = self.face(id);
+                    let raw = f.raw_glyph_index(c);
+                    let filtered = f.glyph_index(c);
+                    lines.push(format!("  fallback '{}': face #{} ({})", fam, id, f.family));
+                    lines.push(format!("    raw: {:?}, filtered: {:?}", raw, filtered));
+                    if filtered.is_some() {
+                        lines.push(format!("  -> SELECTED face #{}", id));
+                        return lines;
+                    }
+                }
+                None => lines.push(format!("  fallback '{}': not available", fam)),
+            }
+        }
+
+        // Step 3: already-loaded faces.
+        lines.push("step 3: already-loaded faces".to_string());
+        for face in self.faces.iter() {
+            if face.bold == bold && face.italic == italic {
+                let filtered = face.glyph_index(c);
+                if filtered.is_some() {
+                    lines.push(format!(
+                        "  face #{}: {} -> glyph {:?}",
+                        face.id, face.family, filtered
+                    ));
+                    lines.push(format!("  -> SELECTED face #{}", face.id));
+                    return lines;
+                }
+            }
+        }
+        lines.push("  no loaded face covers this char".to_string());
+
+        // Step 4: platform font authority (fontconfig on Linux).
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            lines.push("step 4: fontconfig resolve_char".to_string());
+            match fontconfig::resolve_char(c, bold, italic) {
+                Some(resolved) => {
+                    lines.push(format!(
+                        "  fontconfig: {} -> {}",
+                        resolved.family,
+                        resolved.file.display()
+                    ));
+                    if let Some(id) = self.load_face_file(
+                        &resolved.file,
+                        resolved.index,
+                        &resolved.family,
+                        &resolved.family,
+                        bold,
+                        italic,
+                    ) {
+                        let f = self.face(id);
+                        let filtered = f.glyph_index(c);
+                        lines.push(format!(
+                            "    loaded as face #{}, filtered: {:?}",
+                            id, filtered
+                        ));
+                        if filtered.is_some() {
+                            lines.push(format!("  -> SELECTED face #{}", id));
+                            return lines;
+                        }
+                    }
+                }
+                None => lines.push("  fontconfig: no match".to_string()),
+            }
+        }
+
+        // Step 5: full fontdb scan.
+        lines.push("step 5: fontdb full scan".to_string());
+        let candidates: Vec<_> = self
+            .db
+            .faces()
+            .filter(|f| !f.families.is_empty())
+            .map(|f| f.id)
+            .collect();
+        lines.push(format!("  scanning {} faces...", candidates.len()));
+        for fid in candidates {
+            let covered = self.db.with_face_data(fid, |data, index| {
+                let face = ttf_parser::Face::parse(data, index).ok()?;
+                match face.glyph_index(c) {
+                    Some(g) if g.0 != 0 => Some(g.0 as u32),
+                    _ => None,
+                }
+            });
+            if let Some(Some(gid)) = covered {
+                if let Some(info) = self.db.face(fid) {
+                    let fam = info
+                        .families
+                        .first()
+                        .map(|n| n.0.clone())
+                        .unwrap_or_default();
+                    lines.push(format!(
+                        "  fontdb face {:?}: {} covers with glyph {}",
+                        fid, fam, gid
+                    ));
+                }
+            }
+        }
+
+        let result = self.resolve_char(c, bold, italic);
+        lines.push(format!("final result: {:?}", result));
+        if let Some(id) = result {
+            let f = self.face(id);
+            lines.push(format!("  -> face #{}: {} ({})", id, f.family, f.source));
+        } else {
+            lines.push("  -> NO FONT COVERS THIS CHAR (will render as .notdef/blank)".to_string());
+        }
+        lines
     }
 
     /// Recompute cell metrics from the primary regular face.

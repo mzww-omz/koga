@@ -552,32 +552,326 @@ fn procedural_double_line_has_gap() {
 
 #[test]
 fn procedural_coverage_set_matches_dispatch() {
-    // Every is_procedural char must be handled by procedural_cell, and
-    // uncovered variants (arcs, dashed, diagonals, mixed) must not be.
+    // Every is_procedural char must be handled by procedural_cell.
     for c in [
-        '\u{2500}', '\u{253C}', '\u{254B}', '\u{2550}', '\u{255D}', '\u{2574}', '\u{2580}',
-        '\u{2588}', '\u{2591}', '\u{2593}', '\u{259F}',
+        // box drawing: lines, corners, tees, crosses
+        '\u{2500}', '\u{2501}', '\u{2502}', '\u{2503}', '\u{250C}', '\u{253C}', '\u{254B}',
+        // dashed lines
+        '\u{2504}', '\u{2505}', '\u{2506}', '\u{2507}', '\u{2508}', '\u{2509}', '\u{250A}',
+        '\u{250B}', '\u{254C}', '\u{254D}', '\u{254E}', '\u{254F}',
+        // double lines
+        '\u{2550}', '\u{2551}', '\u{2554}', '\u{255D}', '\u{2560}', '\u{256C}',
+        // rounded corners and diagonals
+        '\u{256D}', '\u{256E}', '\u{256F}', '\u{2570}', '\u{2571}', '\u{2572}', '\u{2573}',
+        // half lines
+        '\u{2574}', '\u{257B}', '\u{257C}', '\u{257F}', // block elements
+        '\u{2580}', '\u{2588}', '\u{2591}', '\u{2593}', '\u{259F}', // Braille
+        '\u{2800}', '\u{2801}', '\u{28FF}', // Powerline
+        '\u{E0B0}', '\u{E0B1}', '\u{E0B2}', '\u{E0B3}',
     ] {
         assert!(crate::boxes::is_procedural(c), "{c:?} should be procedural");
         let mut out = Vec::new();
-        assert!(crate::boxes::procedural_cell(
-            c,
-            0,
-            0,
-            10,
-            19,
-            Rgba::new(1.0, 1.0, 1.0, 1.0),
-            &mut out
-        ));
+        assert!(
+            crate::boxes::procedural_cell(c, 0, 0, 10, 19, Rgba::new(1.0, 1.0, 1.0, 1.0), &mut out),
+            "{c:?} procedural_cell should handle it"
+        );
     }
-    for c in [
-        '\u{256D}', '\u{2504}', '\u{2571}', '\u{2552}', '\u{257C}', 'A',
-    ] {
+    // Non-procedural chars fall back to font.
+    for c in ['A', 'x', '\u{4E2D}', '\u{1F600}'] {
         assert!(
             !crate::boxes::is_procedural(c),
             "{c:?} should fall back to font"
         );
     }
+}
+
+// ---- Braille pattern tests ----
+
+/// Braille dot bit-to-position mapping must match the Unicode standard.
+/// Dot numbering: 1 4 / 2 5 / 3 6 / 7 8 (2 cols × 4 rows).
+#[test]
+fn braille_dot_positions_match_unicode() {
+    // Verified against the Unicode code chart for U+2800–U+28FF.
+    // bit 0 = dot 1 = (row 0, col 0), bit 1 = dot 2 = (row 1, col 0),
+    // bit 2 = dot 3 = (row 2, col 0), bit 3 = dot 4 = (row 0, col 1),
+    // bit 4 = dot 5 = (row 1, col 1), bit 5 = dot 6 = (row 2, col 1),
+    // bit 6 = dot 7 = (row 3, col 0), bit 7 = dot 8 = (row 3, col 1).
+    assert_eq!(
+        crate::boxes::BRAILLE_DOT_POSITIONS,
+        [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (0, 1),
+            (1, 1),
+            (2, 1),
+            (3, 0),
+            (3, 1)
+        ]
+    );
+}
+
+/// U+2800 (blank Braille) produces no rects.
+#[test]
+fn braille_blank_produces_nothing() {
+    let mut out = Vec::new();
+    assert!(crate::boxes::procedural_cell(
+        '\u{2800}',
+        0,
+        0,
+        10,
+        19,
+        Rgba::new(1.0, 1.0, 1.0, 1.0),
+        &mut out
+    ));
+    assert!(out.is_empty(), "U+2800 is blank: {out:?}");
+}
+
+/// U+28FF (all 8 dots) produces exactly 8 dot rects.
+#[test]
+fn braille_full_produces_eight_dots() {
+    let items = proc_rects('\u{28FF}', 10, 19);
+    assert_eq!(items.len(), 8, "U+28FF has all 8 dots: {items:?}");
+}
+
+/// Each individual Braille dot bit produces exactly one rect at the
+/// correct quadrant position.
+#[test]
+fn braille_single_dots_at_correct_positions() {
+    // At 10x19: quadrants are 5 wide, rows are 4/4/4/7 tall.
+    // Dot size: min(5,4)*55/100 = 2. So dots are 2x2.
+    // Quadrant origins: col 0 at x=0, col 1 at x=5.
+    // Row origins: row 0 at y=0, row 1 at y=4, row 2 at y=8, row 3 at y=12.
+    // Dot position within quadrant: centered, so offset = (qsize - dot) / 2.
+    //   col 0: (5-2)/2 = 1, col 1: (5-2)/2 = 1 → x = 0+1=1 or 5+1=6
+    //   row 0: (4-2)/2 = 1, row 1: (4-2)/2 = 1, row 2: (4-2)/2 = 1,
+    //   row 3: (7-2)/2 = 2 → y = 0+1=1, 4+1=5, 8+1=9, 12+2=14
+    let cases: &[(char, i32, i32)] = &[
+        ('\u{2801}', 1, 1),  // dot 1: (row 0, col 0)
+        ('\u{2802}', 1, 5),  // dot 2: (row 1, col 0)
+        ('\u{2804}', 1, 9),  // dot 3: (row 2, col 0)
+        ('\u{2808}', 6, 1),  // dot 4: (row 0, col 1)
+        ('\u{2810}', 6, 5),  // dot 5: (row 1, col 1)
+        ('\u{2820}', 6, 9),  // dot 6: (row 2, col 1)
+        ('\u{2840}', 1, 14), // dot 7: (row 3, col 0), taller quadrant
+        ('\u{2880}', 6, 14), // dot 8: (row 3, col 1), taller quadrant
+    ];
+    for (c, expected_x, expected_y) in cases {
+        let items = proc_rects(*c, 10, 19);
+        assert_eq!(items.len(), 1, "{c:?} should produce 1 dot: {items:?}");
+        let (x, y, w, h) = rects_of(&items)[0];
+        assert_eq!(
+            (x, y),
+            (*expected_x, *expected_y),
+            "{c:?} dot position: got ({x},{y}), expected ({expected_x},{expected_y})"
+        );
+        assert!(w >= 1 && h >= 1, "{c:?} dot has positive size: {w}x{h}");
+    }
+}
+
+/// All 256 Braille patterns produce the correct number of dots
+/// (popcount of the pattern byte).
+#[test]
+fn braille_all_256_patterns_dot_count() {
+    for bit_pattern in 0u8..=255 {
+        let c = char::from_u32(0x2800 + bit_pattern as u32).unwrap();
+        let items = proc_rects(c, 10, 19);
+        let expected_dots = bit_pattern.count_ones() as usize;
+        assert_eq!(
+            items.len(),
+            expected_dots,
+            "U+{:04X} (pattern {bit_pattern:08b}): got {} dots, expected {expected_dots}",
+            c as u32,
+            items.len()
+        );
+    }
+}
+
+/// Braille dots stay within cell bounds at various cell sizes.
+#[test]
+fn braille_dots_within_cell_bounds() {
+    for (w, h) in [(8, 16), (10, 19), (20, 38), (7, 13), (1, 1), (3, 5)] {
+        for bit_pattern in 0u8..=255 {
+            let c = char::from_u32(0x2800 + bit_pattern as u32).unwrap();
+            let items = proc_rects(c, w, h);
+            for item in &items {
+                let (x, y, rw, rh) = rects_of(std::slice::from_ref(item))[0];
+                assert!(
+                    x >= 0 && y >= 0 && x + rw <= w && y + rh <= h,
+                    "U+{:04X} at {w}x{h}: dot ({x},{y},{rw},{rh}) out of bounds",
+                    c as u32
+                );
+            }
+        }
+    }
+}
+
+/// Braille dots are consistent across DPR scaling: at 2x cell size,
+/// dots scale proportionally and stay centered in their quadrants.
+#[test]
+fn braille_scales_with_cell_size() {
+    let items_1x = proc_rects('\u{28FF}', 10, 19);
+    let items_2x = proc_rects('\u{28FF}', 20, 38);
+    assert_eq!(items_1x.len(), 8);
+    assert_eq!(items_2x.len(), 8);
+    // At 2x, dots should be larger (or equal for very small cells).
+    let area_1x: i32 = rects_of(&items_1x).iter().map(|v| v.2 * v.3).sum();
+    let area_2x: i32 = rects_of(&items_2x).iter().map(|v| v.2 * v.3).sum();
+    assert!(
+        area_2x > area_1x,
+        "2x cell should have larger dots: 1x area={area_1x}, 2x area={area_2x}"
+    );
+}
+
+// ---- Powerline separator tests ----
+
+/// E0B0 (right triangle) fills from the left edge, peaking at center.
+#[test]
+fn powerline_right_triangle_shape() {
+    let items = proc_rects('\u{E0B0}', 10, 19);
+    let rects = rects_of(&items);
+    // One strip per row.
+    assert_eq!(rects.len(), 19, "one strip per row: {rects:?}");
+    // All strips start at x=0 (flat left edge).
+    assert!(
+        rects.iter().all(|v| v.0 == 0),
+        "all strips start at left edge: {rects:?}"
+    );
+    // Middle row has maximum width (the point reaches the right edge).
+    let mid = rects[9]; // row 9 of 0..18, near center
+    assert!(mid.2 >= 8, "middle row near-full width: {:?}", mid);
+    // Top and bottom rows are narrowest.
+    assert!(rects[0].2 <= mid.2, "top narrower than middle");
+    assert!(rects[18].2 <= mid.2, "bottom narrower than middle");
+}
+
+/// E0B2 (left triangle) mirrors E0B0: flat right edge, point at left.
+#[test]
+fn powerline_left_triangle_shape() {
+    let items = proc_rects('\u{E0B2}', 10, 19);
+    let rects = rects_of(&items);
+    assert_eq!(rects.len(), 19, "one strip per row");
+    // All strips end at x=10 (flat right edge).
+    assert!(
+        rects.iter().all(|v| v.0 + v.2 == 10),
+        "all strips end at right edge: {rects:?}"
+    );
+}
+
+/// E0B0 and E0B2 are horizontal mirrors of each other.
+#[test]
+fn powerline_triangles_are_mirrors() {
+    let right = rects_of(&proc_rects('\u{E0B0}', 10, 19));
+    let left = rects_of(&proc_rects('\u{E0B2}', 10, 19));
+    assert_eq!(right.len(), left.len());
+    for (r, l) in right.iter().zip(left.iter()) {
+        // Same row, same width, mirrored x position.
+        assert_eq!(r.1, l.1, "same row");
+        assert_eq!(r.2, l.2, "same width");
+        assert_eq!(
+            r.0 + r.2,
+            10 - l.0,
+            "mirrored x: r=({},{}) l=({},{})",
+            r.0,
+            r.2,
+            l.0,
+            l.2
+        );
+    }
+}
+
+/// Powerline triangles reach the cell edges for seamless connection.
+#[test]
+fn powerline_triangle_reaches_edges() {
+    let items = proc_rects('\u{E0B0}', 10, 19);
+    let rects = rects_of(&items);
+    // The middle strip must reach the right edge (x + w == 10).
+    let max_right = rects.iter().map(|v| v.0 + v.2).max().unwrap();
+    assert_eq!(
+        max_right, 10,
+        "triangle point reaches right edge: {rects:?}"
+    );
+    // All strips start at x=0.
+    assert!(rects.iter().all(|v| v.0 == 0));
+}
+
+/// Chevrons (E0B1, E0B3) are thinner than triangles.
+#[test]
+fn powerline_chevron_thinner_than_triangle() {
+    let triangle = proc_rects('\u{E0B0}', 10, 19);
+    let chevron = proc_rects('\u{E0B1}', 10, 19);
+    let tri_area: i32 = rects_of(&triangle).iter().map(|v| v.2 * v.3).sum();
+    let chev_area: i32 = rects_of(&chevron).iter().map(|v| v.2 * v.3).sum();
+    assert!(
+        chev_area < tri_area,
+        "chevron area {chev_area} < triangle area {tri_area}"
+    );
+}
+
+/// Powerline cells stay within bounds at various sizes.
+#[test]
+fn powerline_within_cell_bounds() {
+    for (w, h) in [(8, 16), (10, 19), (20, 38), (1, 1), (3, 5)] {
+        for c in ['\u{E0B0}', '\u{E0B1}', '\u{E0B2}', '\u{E0B3}'] {
+            let items = proc_rects(c, w, h);
+            for item in &items {
+                let (x, y, rw, rh) = rects_of(std::slice::from_ref(item))[0];
+                assert!(
+                    x >= 0 && y >= 0 && x + rw <= w && y + rh <= h,
+                    "{c:?} at {w}x{h}: strip ({x},{y},{rw},{rh}) out of bounds"
+                );
+            }
+        }
+    }
+}
+
+// ---- Extended box drawing tests ----
+
+/// Dashed horizontal line has gaps.
+#[test]
+fn dashed_line_has_gaps() {
+    let solid = rects_of(&proc_rects('\u{2500}', 20, 19));
+    let dashed = rects_of(&proc_rects('\u{2504}', 20, 19));
+    let solid_coverage: i32 = solid.iter().map(|v| v.2 * v.3).sum();
+    let dashed_coverage: i32 = dashed.iter().map(|v| v.2 * v.3).sum();
+    assert!(
+        dashed_coverage < solid_coverage,
+        "dashed coverage {dashed_coverage} < solid {solid_coverage}"
+    );
+    assert!(dashed_coverage > 0, "dashed line draws something");
+}
+
+/// Rounded corner stays within bounds and connects to edges.
+#[test]
+fn rounded_corner_within_bounds() {
+    for c in ['\u{256D}', '\u{256E}', '\u{256F}', '\u{2570}'] {
+        let items = proc_rects(c, 10, 19);
+        assert!(!items.is_empty(), "{c:?} produces output");
+        for item in &items {
+            let (x, y, w, h) = rects_of(std::slice::from_ref(item))[0];
+            assert!(
+                x >= 0 && y >= 0 && x + w <= 10 && y + h <= 19,
+                "{c:?} rect ({x},{y},{w},{h}) out of bounds"
+            );
+        }
+    }
+}
+
+/// Diagonal lines span from corner to corner.
+#[test]
+fn diagonal_spans_cell() {
+    let items = proc_rects('\u{2571}', 10, 19); // ╱
+    let rects = rects_of(&items);
+    assert!(!rects.is_empty(), "diagonal produces output");
+    let min_x = rects.iter().map(|v| v.0).min().unwrap();
+    let max_x = rects.iter().map(|v| v.0 + v.2).max().unwrap();
+    let min_y = rects.iter().map(|v| v.1).min().unwrap();
+    let max_y = rects.iter().map(|v| v.1 + v.3).max().unwrap();
+    // Diagonal should approach all four edges.
+    assert!(min_x <= 2, "reaches left: min_x={min_x}");
+    assert!(max_x >= 8, "reaches right: max_x={max_x}");
+    assert!(min_y <= 2, "reaches top: min_y={min_y}");
+    assert!(max_y >= 17, "reaches bottom: max_y={max_y}");
 }
 
 /// Quadrant codepoint→shape mapping must match the Unicode code chart

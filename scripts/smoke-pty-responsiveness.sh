@@ -86,10 +86,10 @@ EOF
                         printf "PING_OK\n"
                         ;;
                     STOP)
-                        echo "$$ $producer" > "$3"
                         kill $producer 2>/dev/null
                         wait $producer 2>/dev/null
                         printf "\033[41m\033[2J\033[HINPUT_OK\033[0m\n"
+                        echo "$$ $producer" > "$3"
                         ;;
                 esac
             done
@@ -137,17 +137,28 @@ PY
     sleep 0.5
     ps -o rss= -o nlwp= -p "$KOGA_PID" >"$run/resources-after"
     import -window "$WID" "$run/final.png"
-    RED_MEAN=$(convert "$run/final.png" -channel R -separate -format '%[fx:mean]' info:)
-    printf '%s\n' "$RED_MEAN" >"$run/red-mean"
-    if ! awk -v mean="$RED_MEAN" 'BEGIN { exit !(mean > 0.5) }'; then
-        echo "final red frame was not rendered (red mean=$RED_MEAN)" >&2
-        return 1
-    fi
+    python3 - "$run/final.png" >"$run/red-coverage" <<'PY'
+from PIL import Image
+import sys
+image = Image.open(sys.argv[1]).convert("RGB")
+pixels = list(image.getdata())
+red = sum(
+    1
+    for r, g, b in pixels
+    if r >= 150 and g <= 80 and b <= 80 and r > g * 1.5 and r > b * 1.5
+)
+coverage = red / len(pixels)
+print(f"{coverage:.6f}")
+if coverage < 0.95:
+    print(f"FAIL: red background coverage is only {coverage:.3%}", file=sys.stderr)
+    raise SystemExit(1)
+PY
+    RED_COVERAGE=$(cat "$run/red-coverage")
     terminate_tree "$KOGA_PID"
     wait "$KOGA_PID" 2>/dev/null || true
     KOGA_PID=
-    printf 'run %d: MARKER=%s ms PING=%s ms STOP=%s ms red=%.3f\n' \
-        "$iteration" "$first" "$second" "$third" "$RED_MEAN"
+    printf 'run %d: MARKER=%s ms PING=%s ms STOP=%s ms red-coverage=%s\n' \
+        "$iteration" "$first" "$second" "$third" "$RED_COVERAGE"
 }
 
 for iteration in $(seq 1 "$ITERATIONS"); do

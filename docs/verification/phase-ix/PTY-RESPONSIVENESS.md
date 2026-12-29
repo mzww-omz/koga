@@ -45,20 +45,23 @@ output runs for five seconds before `MARKER`. `PING` is then sent while the
 producer is still active. `STOP` ends the producer and requests a full red
 frame. Each exchange has a five-second deadline.
 
-| Run | MARKER | PING | STOP | RSS before → after | Threads | Red mean |
+| Run | MARKER | PING | STOP | RSS before → after | Threads | Red coverage |
 |---|---:|---:|---:|---:|---:|---:|
-| 1 | 56.998 ms | 43.037 ms | 45.085 ms | 127,556 → 127,936 KiB | 14 → 14 | 0.782 |
-| 2 | 68.053 ms | 45.592 ms | 46.237 ms | 127,352 → 127,732 KiB | 14 → 14 | 0.782 |
-| 3 | 60.850 ms | 46.814 ms | 39.943 ms | 127,516 → 127,844 KiB | 14 → 14 | 0.782 |
+| 1 | 55.412 ms | 51.092 ms | 41.889 ms | 127,068 → 127,616 KiB | 14 → 14 | 97.1596% |
+| 2 | 65.052 ms | 43.047 ms | 43.590 ms | 128,084 → 128,428 KiB | 14 → 14 | 97.1596% |
+| 3 | 58.175 ms | 40.349 ms | 40.500 ms | 127,528 → 127,816 KiB | 14 → 14 | 97.1596% |
 
-- MARKER: min **56.998**, median **60.850**, max **68.053**, mean **61.967 ms**.
-- PING: min **43.037**, median **45.592**, max **46.814**, mean **45.148 ms**.
-- STOP: min **39.943**, median **45.085**, max **46.237**, mean **43.755 ms**.
+- MARKER: min **55.412**, median **58.175**, max **65.052**, mean **59.546 ms**.
+- PING: min **40.349**, median **43.047**, max **51.092**, mean **44.829 ms**.
+- STOP: min **40.500**, median **41.889**, max **43.590**, mean **41.993 ms**.
 
-Every red-frame assertion passed. RSS increased 328–384 KiB after final
-readback; thread count stayed at 14. These short samples do not establish
-long-duration stability or a memory-leak guarantee. Recursive process-tree
-cleanup left no test processes behind.
+The strengthened harness acknowledges STOP only after the red output, then
+requires at least 95% of pixels to pass explicit red/green/blue thresholds;
+the former red-channel mean could not reject an incomplete frame. Every run
+passed at 97.1596% coverage. RSS increased 288–548 KiB after final readback;
+thread count stayed at 14. These short samples do not establish long-duration
+stability or a memory-leak guarantee. Recursive process-tree cleanup left no
+test processes behind.
 
 Reproduce:
 
@@ -85,7 +88,7 @@ results use that deterministic path.
 
 ## Automated checks
 
-- 385 workspace tests passed, zero failures.
+- 388 workspace tests passed, zero failures.
 - Strict `cargo clippy --workspace --all-targets -- -D warnings` passed.
 - Release build and both macOS GUI type-checks passed.
 - Final isolated real-GUI smoke plus zsh/bash/dash/Vim/less/tmux/Git
